@@ -1,3 +1,10 @@
+[![CMake](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake.yml)
+[![CMake CUDA](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml)
+[![CMake HIP](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml)
+[![CMake macOS](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_macos.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_macos.yml)
+[![ExaDEM](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/ExaDEM.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/ExaDEM.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+
 # exaNBody
 
 ![](doc/exaNBody-logo.png)
@@ -12,6 +19,19 @@ The Documentation is available at:
 
 - [Github](https://github.com/Collab4exaNBody/doc_exaNBody.git)
 - [Website](https://collab4exanbody.github.io/exaDEM/)
+
+## Quick start
+
+exaNBody is built on top of an installed [onika](https://github.com/Collab4exaNBody/onika), with the same compilers:
+
+```bash
+source install-onika/bin/setup-env.sh
+cmake -S exaNBody -B build-exanbody -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX=$PWD/install-exanbody -Donika_DIR=$PWD/install-onika
+cmake --build build-exanbody -j 8 --target install
+```
+
+Build recipes for specific machines (clusters, CUDA, macOS) are in `doc/build-examples.txt`.
 
 ## Citing exaNBody in your papers 
 
