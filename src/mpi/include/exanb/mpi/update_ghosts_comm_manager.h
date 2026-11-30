@@ -165,7 +165,7 @@ namespace exanb
     using UpdateGhostsScratch = UpdateGhostsScratchWithOptionalFields<>;
 
     template<class PackGhostFunctorT, class UnpackGhostFunctorT>
-    struct UpdateGhostsCommManager : public UpdateGhostsCommManagerBase
+    struct UpdateGhostsCommManager final : public UpdateGhostsCommManagerBase
     {
       using PackGhostFunctor = PackGhostFunctorT;
       using UnpackGhostFunctor = UnpackGhostFunctorT;
@@ -586,7 +586,7 @@ namespace exanb
         -- active_requests;
       }
 
-      inline ~UpdateGhostsCommManager() override final
+      inline ~UpdateGhostsCommManager() override
       {
         // lout <<"free comm resources UID = "<<m_comm_scheme_uid<<std::endl;
         free_requests();

@@ -203,7 +203,6 @@ namespace exanb
     }
 
   	const IJK dims = grid.dimension();
-  	const int gl = enable_ghosts ? 0 : grid.ghost_layers();	
     CellsAccessorT cells = {};
     if constexpr ( has_external_or_optional_fields ) cells = grid.cells_accessor();
     else cells = grid.cells();
