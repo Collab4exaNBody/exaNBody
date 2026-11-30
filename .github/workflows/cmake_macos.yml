@@ -12,7 +12,7 @@ jobs:
   # CPU-only build on Apple Silicon. Apple clang has no OpenMP, so the build
   # uses Homebrew LLVM; the Open MPI wrappers are pointed at it with OMPI_CC/OMPI_CXX.
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
     - uses: actions/checkout@v4
@@ -29,6 +29,8 @@ jobs:
 
     - name: Get Onika
       run: git clone --depth 1 https://github.com/Collab4exaNBody/onika.git
+    # the runner has 3 cores and parallel tests use 4 MPI processes: onika passes
+    # MPIEXEC_PREFLAGS on to the exaNBody tests
     - name: Configure Onika
       run: |
         cmake -S onika -B ${{github.workspace}}/onika/build -G Ninja \
@@ -38,8 +40,6 @@ jobs:
               -DMPI_C_COMPILER=$BREW/bin/mpicc -DMPI_CXX_COMPILER=$BREW/bin/mpicxx \
               -Dyaml-cpp_DIR=$BREW/opt/yaml-cpp/lib/cmake/yaml-cpp \
               -DMPIEXEC_PREFLAGS=--oversubscribe
-      # the runner has 3 cores and parallel tests use 4 MPI processes: onika passes
-      # MPIEXEC_PREFLAGS on to the exaNBody tests
     - name: Build Onika
       run: cmake --build ${{github.workspace}}/onika/build --target install -j 4
 

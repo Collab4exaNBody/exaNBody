@@ -1,4 +1,4 @@
-[![CMake](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake.yml)
+[![CMake GCC](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake.yml)
 [![CMake CUDA](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml)
 [![CMake HIP](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml)
 [![CMake macOS](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_macos.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_macos.yml)
