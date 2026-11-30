@@ -353,20 +353,20 @@ namespace YAML
     node["grid_dims"] = domain.grid_dimension();
     node["cell_size"]["value"] = domain.cell_size();
     node["cell_size"]["unity"] = "ang";
-    // yaml-cpp can't convert libc++ std::vector<bool>
+    // not std::vector<bool>: yaml-cpp fails to convert it with libc++
     Node pnode(NodeType::Sequence);
-    pnode.push_back( bool(domain.periodic_boundary_x()) );
-    pnode.push_back( bool(domain.periodic_boundary_y()) );
-    pnode.push_back( bool(domain.periodic_boundary_z()) );
+    pnode.push_back( domain.periodic_boundary_x() );
+    pnode.push_back( domain.periodic_boundary_y() );
+    pnode.push_back( domain.periodic_boundary_z() );
     node["periodic"] = pnode;
     node["expandable"] = domain.expandable();
     Node mnode(NodeType::Sequence);
-    mnode.push_back( bool(domain.mirror_x_min()) );
-    mnode.push_back( bool(domain.mirror_x_max()) );
-    mnode.push_back( bool(domain.mirror_y_min()) );
-    mnode.push_back( bool(domain.mirror_y_max()) );
-    mnode.push_back( bool(domain.mirror_z_min()) );
-    mnode.push_back( bool(domain.mirror_z_max()) );
+    mnode.push_back( domain.mirror_x_min() );
+    mnode.push_back( domain.mirror_x_max() );
+    mnode.push_back( domain.mirror_y_min() );
+    mnode.push_back( domain.mirror_y_max() );
+    mnode.push_back( domain.mirror_z_min() );
+    mnode.push_back( domain.mirror_z_max() );
     node["mirror"] = mnode;
     return node;
   }
