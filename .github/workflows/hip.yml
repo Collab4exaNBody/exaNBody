@@ -80,10 +80,11 @@ jobs:
     - name: Build Onika
       run: cmake --build ${{github.workspace}}/onika/build-hip --target install --config ${{env.BUILD_TYPE}} -j 8
 
-    # ONIKA_USE_HIP=ON: onika-config.cmake does not export ONIKA_USE_HIP yet, and
-    # without it OnikaPlugin.cmake leaves .cu files as CUDA sources, which CMake
-    # silently drops since only HIP is enabled. Can be removed once onika
-    # exports it (harmless until then).
+    # ONIKA_USE_HIP=ON: onika exports ONIKA_USE_HIP in onika-config.cmake from its
+    # hip-compilation branch on, but this job clones onika main, which does not
+    # yet. Without it OnikaPlugin.cmake leaves .cu files as CUDA sources, which
+    # CMake silently drops since only HIP is enabled. Remove once onika
+    # hip-compilation is merged into main (harmless until then).
     - name: Configure exaNBody
       run: |
         cmake -B ${{github.workspace}}/build-hip \
