@@ -373,7 +373,7 @@ namespace md
                            nullptr, nullptr,
                            // same rcutfac-vs-m_rcut distinction as the bispectrum_op construction above
                            static_cast<ForceRealT>(snap_ctx->m_config.rcutfac()), eflag, quadraticflag,
-                           ! (*conv_coef_units) // if coefficients were not converted, then output energy/force must be converted
+                           ! (*conv_coef_units), // if coefficients were not converted, then output energy/force must be converted
                            static_cast<ForceRealT>( ONIKA_CONST_QUANTITY( 1. * eV ).convert() ),
                            coeffatom
                            };
