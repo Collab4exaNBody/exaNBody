@@ -1,31 +1,46 @@
-name: CMake CPU
+name: CMake CPU (reusable)
+
+# Shared CPU build + tests, called by cmake_gcc.yml and cmake_clang.yml
+# (one workflow per compiler, so that each one gets its own README badge).
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-    branches:
-      - main
+  workflow_call:
+    inputs:
+      cc:
+        description: C compiler
+        type: string
+        required: true
+      cxx:
+        description: C++ compiler
+        type: string
+        required: true
+      packages:
+        description: extra apt packages the compiler needs (e.g. clang's OpenMP runtime)
+        type: string
+        default: ""
 
 env:
   # Customize the CMake build type here (Release, Debug, RelWithDebInfo, etc.)
   BUILD_TYPE: Release
+  # OMPT (onika task profiling, enabled when OpenMP >= 5.0, i.e. clang/libomp): LLVM's libomp only
+  # searches for ompt_start_tool in libraries loaded after itself, and libonika is loaded before it,
+  # so the tool library must be named explicitly. Ignored by GCC's libgomp.
+  OMP_TOOL_LIBRARIES: ${{github.workspace}}/onika/install/lib/libonika.so
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # pinned (not ubuntu-latest) so that compiler versions only change on purpose
+    runs-on: ubuntu-24.04
 
     steps:
     - uses: actions/checkout@v4
       with:
         persist-credentials: false
     - uses: actions/setup-node@v4
-    - name: Get Yaml cpp
-      run: sudo apt install libyaml-cpp-dev
-    - name: Install
-      run: sudo apt-get update && sudo apt-get install lcov
-    - name: Install MPI
-      run: sudo apt install mpich
+    - name: Install dependencies (yaml-cpp, lcov, MPI, compiler)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libyaml-cpp-dev lcov mpich ${{inputs.packages}}
+        ${{inputs.cxx}} --version
 
     - name: Install EGL
       run: sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev xvfb
@@ -36,6 +51,8 @@ jobs:
     - name: Configure EGLRender
       run: |
         cmake -B ${{github.workspace}}/egl/build \
+              -DCMAKE_C_COMPILER=${{inputs.cc}} \
+              -DCMAKE_CXX_COMPILER=${{inputs.cxx}} \
               -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
               -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/egl/install
       working-directory: ${{github.workspace}}/egl
@@ -43,12 +60,19 @@ jobs:
       run: |
         cmake --build ${{github.workspace}}/egl/build --target install --config ${{env.BUILD_TYPE}} -j 8
       
+    # Build against the onika branch of the same name when it exists (e.g. hip-compilation), else main.
     - name: Get Onika
       run: |
-        git clone --depth 1 https://github.com/Collab4exaNBody/onika.git        
+        URL=https://github.com/Collab4exaNBody/onika.git
+        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+        echo "Using onika branch ${REF}"
+        git clone --depth 1 --branch "${REF}" "${URL}"
     - name: Configure Onika
       run: |
         cmake -B ${{github.workspace}}/onika/build \
+              -DCMAKE_C_COMPILER=${{inputs.cc}} \
+              -DCMAKE_CXX_COMPILER=${{inputs.cxx}} \
               -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
               -DEGLRender_DIR=${{github.workspace}}/egl/install/lib/cmake \
               -DONIKA_BUILD_CONTRIBS=ON \
@@ -61,6 +85,8 @@ jobs:
     - name: Configure exaNBody
       run: |
         cmake -B ${{github.workspace}}/build \
+              -DCMAKE_C_COMPILER=${{inputs.cc}} \
+              -DCMAKE_CXX_COMPILER=${{inputs.cxx}} \
               -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
               -Donika_DIR=${{github.workspace}}/onika/install \
               -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/install \
@@ -120,4 +146,3 @@ jobs:
     #   working-directory: ${{github.workspace}}/exaDEM
     # - name: Build exaDEM
     #   run: cmake --build ${{github.workspace}}/exaDEM/build --target install --config ${{env.BUILD_TYPE}} -j 8
-      
