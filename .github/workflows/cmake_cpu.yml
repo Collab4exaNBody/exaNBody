@@ -48,11 +48,12 @@ jobs:
     - name: Get EGLRender
       run: |
         git clone --depth 1 https://github.com/carrardt/EGLRender.git egl
+    # EGLRender is an external dependency, always built with the default compiler (GCC):
+    # it does not build with clang (constexpr acos() in uniform_camera_matrix.cpp), and a
+    # GCC-built library links fine with clang-built code (same libstdc++).
     - name: Configure EGLRender
       run: |
         cmake -B ${{github.workspace}}/egl/build \
-              -DCMAKE_C_COMPILER=${{inputs.cc}} \
-              -DCMAKE_CXX_COMPILER=${{inputs.cxx}} \
               -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
               -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/egl/install
       working-directory: ${{github.workspace}}/egl
