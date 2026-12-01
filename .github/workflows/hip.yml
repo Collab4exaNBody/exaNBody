@@ -51,8 +51,15 @@ jobs:
         apt-get install -y cmake
         cmake --version
 
+    # Build against the onika branch of the same name when it exists (e.g. a PR
+    # from hip-compilation needs onika hip-compilation's header fixes), else main.
     - name: Get Onika
-      run: git clone --depth 1 https://github.com/Collab4exaNBody/onika.git
+      run: |
+        ONIKA_URL=https://github.com/Collab4exaNBody/onika.git
+        ONIKA_REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+        git ls-remote --exit-code --heads "${ONIKA_URL}" "${ONIKA_REF}" >/dev/null || ONIKA_REF=main
+        echo "Using onika branch ${ONIKA_REF}"
+        git clone --depth 1 --branch "${ONIKA_REF}" "${ONIKA_URL}"
         
     # HIP clang does not use g++'s libstdc++ by default: it picks whatever GCC
     # install it detects, which may be too old for C++20 headers such as
@@ -81,8 +88,8 @@ jobs:
       run: cmake --build ${{github.workspace}}/onika/build-hip --target install --config ${{env.BUILD_TYPE}} -j 8
 
     # ONIKA_USE_HIP=ON: onika exports ONIKA_USE_HIP in onika-config.cmake from its
-    # hip-compilation branch on, but this job clones onika main, which does not
-    # yet. Without it OnikaPlugin.cmake leaves .cu files as CUDA sources, which
+    # hip-compilation branch on, but onika main (used when no same-named onika
+    # branch exists) does not yet. Without it OnikaPlugin.cmake leaves .cu files as CUDA sources, which
     # CMake silently drops since only HIP is enabled. Remove once onika
     # hip-compilation is merged into main (harmless until then).
     - name: Configure exaNBody
