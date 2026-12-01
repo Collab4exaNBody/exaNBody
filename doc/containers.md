@@ -36,8 +36,10 @@ or to understand what the recipes do.
 This documents how to compile `onika` and `exaNBody` for AMD GPUs (HIP,
 `gfx90a`) using the `rocm/dev-ubuntu-22.04` image, on a machine without an
 AMD GPU. Compilation only needs the ROCm/HIP toolchain — not the actual
-hardware. The same steps are used by the `cmake_hip.yml` (onika) and
-`hip.yml` (exaNBody) CI workflows.
+hardware. The `cmake_hip.yml` (onika) and `hip.yml` (exaNBody, exaStamp) CI
+workflows follow the same steps, in the pinned `rocm/dev-ubuntu-24.04:7.2.4`
+image (ROCm 7.2.4, GCC 13), where the apt CMake (3.28) is recent enough and
+the Kitware step below is not needed.
 
 Every command below works with either `docker` or `podman`; podman-specific
 details are called out where they differ.
