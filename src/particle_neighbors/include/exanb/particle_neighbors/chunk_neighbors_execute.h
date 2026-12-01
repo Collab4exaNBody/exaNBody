@@ -419,6 +419,7 @@ namespace exanb
       }
 
       chunk_neighbors.update_stream_pool_hint();
+      ++ chunk_neighbors.m_build_id;
       ldbg << "Chunk neighbors next pre-alloc hint = "<<chunk_neighbors.m_stream_pool_hint <<", nb dyn alloc = "<<chunk_neighbors.m_nb_dyn_alloc<<std::endl;
     }
 

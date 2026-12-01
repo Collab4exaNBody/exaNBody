@@ -30,6 +30,10 @@ under the License.
 #include <exanb/compute/compute_cell_particle_pairs.h>
 #include <exanb/core/make_grid_variant_operator.h>
 #include <exanb/particle_neighbors/chunk_neighbors.h> // for MAX_PARTICLE_NEIGHBORS constant
+#include <exanb/core/grid_algorithm.h>
+#include <exanb/core/xform.h>
+#include <onika/parallel/block_parallel_for.h>
+#include <onika/memory/allocator.h>
 
 // this allows for parallel compilation of templated operator for each available field set
 namespace md
@@ -216,10 +220,302 @@ namespace md
 
   template<class GridT> using LennardJonesForceTmpl = LennardJonesForce<GridT>;
 
-  // === register factories ===  
+  // =====================================================================================================
+  // lennard_jones_force_ell : same physics as lennard_jones_force, GPU-oriented data layout
+  //
+  // lennard_jones_force decodes the compressed chunk neighbor stream at every step, in every thread,
+  // and gathers x, y and z of each neighbor from 3 separate arrays. Here:
+  //  - positions of all particles (ghosts included) are packed once per step into one array of
+  //    32-byte {x,y,z,0} elements, indexed by the grid's particle offsets: 1 load per neighbor ;
+  //  - the chunk neighbor lists are decoded only when they are rebuilt (GridChunkNeighbors::m_build_id)
+  //    into a fixed-width transposed ("ELL") list: neighbor j of particle i is at nbh[j*stride+i], so
+  //    the consecutive threads of a block (consecutive particles of a cell) read consecutive addresses ;
+  //  - one thread per particle, no atomics, no reduction (the particle owns its force) ;
+  //  - r^2 formulation: no sqrt, a single division per pair.
+  // Forces are accumulated into fx,fy,fz (zero_particle_force must run before), like lennard_jones_force.
+  // =====================================================================================================
+
+  struct alignas(32) LJPackedPos { double x, y, z, w; };
+
+  struct LJR2Params
+  {
+    double eps24 = 0.0;   // 24 epsilon
+    double sigma2 = 0.0;  // sigma^2
+    double rcut2 = 0.0;
+  };
+
+  // pack rx,ry,rz of every particle of a cell into pos[offset[cell]+p]
+  template<class CellsT>
+  struct LJPackPositionsFunctor
+  {
+    CellsT m_cells;
+    const size_t * m_offset = nullptr;
+    LJPackedPos * m_pos = nullptr;
+    IJK m_dims = {0,0,0};
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( const onikaInt3_t& c ) const
+    {
+      const size_t cell = grid_ijk_to_index( m_dims , IJK{ c.x , c.y , c.z } );
+      const unsigned int n = m_cells[cell].size();
+      const double * __restrict__ rx = m_cells[cell].field_pointer_or_null(field::rx);
+      const double * __restrict__ ry = m_cells[cell].field_pointer_or_null(field::ry);
+      const double * __restrict__ rz = m_cells[cell].field_pointer_or_null(field::rz);
+      LJPackedPos * __restrict__ out = m_pos + m_offset[cell];
+      for(unsigned int p=ONIKA_CU_THREAD_IDX; p<n; p+=ONIKA_CU_BLOCK_SIZE) out[p] = LJPackedPos{ rx[p], ry[p], rz[p], 0.0 };
+    }
+  };
+
+  // decode the chunk neighbor stream of a cell (one thread per cell, sequential walk) into the ELL list
+  template<class CellsT>
+  struct LJBuildEllFunctor
+  {
+    CellsT m_cells;
+    const size_t * m_offset = nullptr;
+    const uint16_t * const * m_streams = nullptr;
+    IJK m_dims = {0,0,0};
+    ssize_t m_gl = 0;              // ghost layers skipped (0: process every cell)
+    size_t m_ncells = 0;
+    uint32_t * m_nbh = nullptr;    // [width][stride]
+    uint32_t * m_count = nullptr;  // [stride]
+    size_t m_stride = 0;
+    unsigned int m_width = 0;
+    unsigned int * m_overflow = nullptr;
+
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( ssize_t block ) const
+    {
+      const size_t cell_a = size_t(block) * ONIKA_CU_BLOCK_SIZE + ONIKA_CU_THREAD_IDX;
+      if( cell_a >= m_ncells ) return;
+      const IJK loc = grid_index_to_ijk( m_dims , cell_a );
+      if( loc.i < m_gl || loc.j < m_gl || loc.k < m_gl
+       || loc.i >= m_dims.i-m_gl || loc.j >= m_dims.j-m_gl || loc.k >= m_dims.k-m_gl ) return;
+      const unsigned int np = m_cells[cell_a].size();
+      if( np == 0 ) return;
+      const uint16_t * stream = chunknbh_stream_info( m_streams[cell_a] , np ).stream;
+      const size_t base_a = m_offset[cell_a];
+      const int dims_i = m_dims.i;
+      const int dims_j = m_dims.j;
+      if( stream == nullptr )
+      {
+        for(unsigned int p_a=0;p_a<np;p_a++) m_count[base_a+p_a] = 0;
+        return;
+      }
+      for(unsigned int p_a=0;p_a<np;p_a++)
+      {
+        const size_t i = base_a + p_a;
+        unsigned int n = 0;
+        unsigned int cell_groups = *(stream++);
+        for(; cell_groups>0 ; --cell_groups)
+        {
+          const uint16_t cell_b_enc = *(stream++);
+          const unsigned int nchunks = *(stream++);
+          const int rel_i = int( cell_b_enc & 31 ) - 16;
+          const int rel_j = int( (cell_b_enc>>5) & 31 ) - 16;
+          const int rel_k = int( (cell_b_enc>>10) & 31 ) - 16;
+          const size_t cell_b = cell_a + ( ( ( rel_k * dims_j ) + rel_j ) * dims_i + rel_i );
+          const size_t base_b = m_offset[cell_b];
+          for(unsigned int c=0;c<nchunks;c++)
+          {
+            const unsigned int p_b = *(stream++);   // chunk size is always 1
+            if( n < m_width ) m_nbh[ size_t(n) * m_stride + i ] = static_cast<uint32_t>( base_b + p_b );
+            ++ n;
+          }
+        }
+        if( n > m_width ) { ONIKA_CU_ATOMIC_ADD( *m_overflow , 1u ); n = m_width; }
+        m_count[i] = n;
+      }
+    }
+  };
+
+  // one thread per particle of the cell (block = cell), loop over its ELL neighbors
+  template<class CellsT, bool HasXForm>
+  struct LJForceEllFunctor
+  {
+    CellsT m_cells;
+    const size_t * m_offset = nullptr;
+    const LJPackedPos * m_pos = nullptr;
+    const uint32_t * m_nbh = nullptr;
+    const uint32_t * m_count = nullptr;
+    size_t m_stride = 0;
+    IJK m_dims = {0,0,0};
+    LJR2Params m_p = {};
+    LinearXForm m_xform = {};
+
+    ONIKA_HOST_DEVICE_FUNC inline void operator () ( const onikaInt3_t& c ) const
+    {
+      const size_t cell = grid_ijk_to_index( m_dims , IJK{ c.x , c.y , c.z } );
+      const unsigned int n = m_cells[cell].size();
+      double * __restrict__ fx = m_cells[cell].field_pointer_or_null(field::fx);
+      double * __restrict__ fy = m_cells[cell].field_pointer_or_null(field::fy);
+      double * __restrict__ fz = m_cells[cell].field_pointer_or_null(field::fz);
+      const size_t base = m_offset[cell];
+      const double eps24 = m_p.eps24, sigma2 = m_p.sigma2, rcut2 = m_p.rcut2;
+      for(unsigned int p=ONIKA_CU_THREAD_IDX; p<n; p+=ONIKA_CU_BLOCK_SIZE)
+      {
+        const size_t i = base + p;
+        const LJPackedPos a = m_pos[i];
+        const unsigned int nn = m_count[i];
+        double sx = 0.0, sy = 0.0, sz = 0.0;
+        for(unsigned int j=0;j<nn;j++)
+        {
+          const LJPackedPos b = m_pos[ m_nbh[ size_t(j) * m_stride + i ] ];
+          Vec3d dr = { b.x - a.x , b.y - a.y , b.z - a.z };
+          if constexpr ( HasXForm ) dr = m_xform.transformCoord( dr );
+          const double d2 = dr.x*dr.x + dr.y*dr.y + dr.z*dr.z;
+          if( d2 > 0.0 && d2 <= rcut2 )
+          {
+            // dE/dr / r = 24 eps ( (s/r)^6 - 2 (s/r)^12 ) / r^2, same as lennard_jones_force's pair_de/r
+            const double inv_r2 = 1.0 / d2;
+            const double s2 = sigma2 * inv_r2;
+            const double s6 = s2 * s2 * s2;
+            const double fpair = eps24 * ( s6 - 2.0 * s6 * s6 ) * inv_r2;
+            sx += fpair * dr.x;
+            sy += fpair * dr.y;
+            sz += fpair * dr.z;
+          }
+        }
+        fx[p] += sx;
+        fy[p] += sy;
+        fz[p] += sz;
+      }
+    }
+  };
+
+}
+
+// GPU compatibility of the functors: must be declared before block_parallel_for is instantiated
+namespace onika
+{
+  namespace parallel
+  {
+    template<class CellsT> struct BlockParallelForFunctorTraits< md::LJPackPositionsFunctor<CellsT> > { static inline constexpr bool CudaCompatible = true; };
+    template<class CellsT> struct BlockParallelForFunctorTraits< md::LJBuildEllFunctor<CellsT> > { static inline constexpr bool CudaCompatible = true; };
+    template<class CellsT, bool X> struct BlockParallelForFunctorTraits< md::LJForceEllFunctor<CellsT,X> > { static inline constexpr bool CudaCompatible = true; };
+  }
+}
+
+namespace md
+{
+  using namespace exanb;
+
+  template<
+    class GridT,
+    class = AssertGridHasFields< GridT, field::_fx ,field::_fy ,field::_fz >
+    >
+  class LennardJonesForceEll : public OperatorNode
+  {
+    ADD_SLOT( LennardJonesParms         , config          , INPUT        , REQUIRED , DocString{"Lennard-Jones potential parameters"} );
+    ADD_SLOT( double                    , rcut            , INPUT        , 0.0 , DocString{"Cutoff distance"} );
+    ADD_SLOT( exanb::GridChunkNeighbors , chunk_neighbors , INPUT        , exanb::GridChunkNeighbors{} , DocString{"neighbor list"} );
+    ADD_SLOT( bool                      , ghost           , INPUT        , false , DocString{"Enables computation in ghost cells"});
+    ADD_SLOT( Domain                    , domain          , INPUT        , REQUIRED , DocString{"Simulation domain"});
+    ADD_SLOT( double                    , rcut_max        , INPUT_OUTPUT , 0.0 , DocString{"Updated max rcut"});
+    ADD_SLOT( GridT                     , grid            , INPUT_OUTPUT , DocString{"Local sub-domain particles grid"} );
+
+    // state kept between time steps (rebuilt with the neighbor lists)
+    onika::memory::CudaMMVector<LJPackedPos> m_pos;
+    onika::memory::CudaMMVector<uint32_t> m_nbh;
+    onika::memory::CudaMMVector<uint32_t> m_count;
+    onika::memory::CudaMMVector<unsigned int> m_overflow;
+    uint64_t m_build_id = std::numeric_limits<uint64_t>::max();
+    size_t m_ncells = 0;
+    size_t m_stride = 0;
+    unsigned int m_width = 0;
+
+  public:
+    inline std::string documentation() const override final
+    {
+      return R"EOF(
+Lennard-Jones forces, same physics and slots as lennard_jones_force (without experimental_ccb), with a
+GPU-oriented layout: packed positions, transposed fixed-width neighbor lists decoded only when the
+chunk neighbor lists are rebuilt, one thread per particle, r^2 formulation.
+)EOF";
+    }
+
+    inline void execute () override final
+    {
+      using onika::parallel::block_parallel_for;
+      using onika::parallel::ParallelExecutionSpace;
+      using onika::parallel::BlockParallelForOptions;
+
+      *rcut_max = std::max( *rcut , *rcut_max );
+      const size_t ncells = grid->number_of_cells();
+      if( ncells == 0 ) { return; }
+      assert( chunk_neighbors->number_of_cells() == ncells );
+
+
+      // particle offsets and ELL list depend on the particle layout, which only changes with the neighbor lists
+      const bool rebuild = ( chunk_neighbors->m_build_id != m_build_id ) || ( ncells != m_ncells );
+      if( rebuild ) grid->rebuild_particle_offsets();
+      const size_t nall = grid->number_of_particles();
+      const size_t * offset = grid->cell_particle_offset_data();
+      const IJK dims = grid->dimension();
+      auto cells = grid->cells();
+      using CellsT = decltype(cells);
+      const ssize_t gl = *ghost ? 0 : grid->ghost_layers();
+
+      // buffers only grow (with a margin): a resize value-initializes the new elements on the host, which
+      // pulls these managed pages to the host and back to the GPU at the next kernel
+      if( m_pos.size() < nall ) m_pos.resize( nall + nall / 16 );
+
+      // 1. pack positions of all particles, ghosts included (every step)
+      {
+        auto * pec_pack = parallel_execution_context("pack");
+        if( pec_pack->has_gpu_context() && pec_pack->m_cuda_ctx->has_devices() ) grid->check_cells_are_gpu_addressable();
+        ParallelExecutionSpace<3> all_cells = { {0,0,0} , {dims.i,dims.j,dims.k} };
+        block_parallel_for( all_cells, LJPackPositionsFunctor<CellsT>{ cells, offset, m_pos.data(), dims }, pec_pack );
+      }
+
+      // 2. decode the chunk neighbor lists into the ELL list (only after a neighbor list rebuild)
+      if( rebuild )
+      {
+        m_width = chunk_neighbors->m_max_neighbors;
+        m_stride = nall;
+        // no initialization needed: the build kernel writes the count of every particle it processes and
+        // only the first count entries of a particle are ever read
+        if( m_nbh.size() < m_stride * size_t(m_width) ) m_nbh.resize( ( m_stride * size_t(m_width) ) + ( m_stride * size_t(m_width) ) / 16 );
+        if( m_count.size() < m_stride ) m_count.resize( m_stride + m_stride / 16 );
+        if( m_overflow.size() < 1 ) m_overflow.resize( 1 );
+        m_overflow[0] = 0;
+        BlockParallelForOptions opts = {};
+        opts.n_div_blocksize = true;
+        ParallelExecutionSpace<1> cell_range = { {0} , {ssize_t(ncells)} };
+        block_parallel_for( cell_range,
+                            LJBuildEllFunctor<CellsT>{ cells, offset, chunk_neighbors->m_cell_stream.data(), dims, gl, ncells,
+                                                       m_nbh.data(), m_count.data(), m_stride, m_width, m_overflow.data() },
+                            parallel_execution_context("nbh_build"), opts );
+        if( m_overflow[0] != 0 )
+        {
+          onika::fatal_error() << "lennard_jones_force_ell: "<<m_overflow[0]<<" particles have more than m_max_neighbors="<<m_width<<" neighbors" << std::endl;
+        }
+        m_build_id = chunk_neighbors->m_build_id;
+        m_ncells = ncells;
+        onika::ldbg << "lennard_jones_force_ell: ELL list rebuilt, "<<nall<<" particles x "<<m_width<<" neighbors max ("
+             << (m_stride*m_width*sizeof(uint32_t))/(1024*1024) <<" MiB)" << std::endl;
+      }
+
+      // 3. forces
+      const LJR2Params p = { 24.0 * config->epsilon , config->sigma * config->sigma , (*rcut) * (*rcut) };
+      ParallelExecutionSpace<3> force_cells = { {gl,gl,gl} , {dims.i-gl,dims.j-gl,dims.k-gl} };
+      if( domain->xform_is_identity() )
+      {
+        block_parallel_for( force_cells, LJForceEllFunctor<CellsT,false>{ cells, offset, m_pos.data(), m_nbh.data(), m_count.data(), m_stride, dims, p, LinearXForm{} },
+                            parallel_execution_context("force") );
+      }
+      else
+      {
+        block_parallel_for( force_cells, LJForceEllFunctor<CellsT,true>{ cells, offset, m_pos.data(), m_nbh.data(), m_count.data(), m_stride, dims, p, LinearXForm{ domain->xform() } },
+                            parallel_execution_context("force") );
+      }
+    }
+  };
+
+  template<class GridT> using LennardJonesForceEllTmpl = LennardJonesForceEll<GridT>;
+
+  // === register factories ===
   ONIKA_AUTORUN_INIT(lennard_jones_force)
-  {  
+  {
     OperatorNodeFactory::instance()->register_factory( "lennard_jones_force" , make_grid_variant_operator< LennardJonesForceTmpl > );
+    OperatorNodeFactory::instance()->register_factory( "lennard_jones_force_ell" , make_grid_variant_operator< LennardJonesForceEllTmpl > );
   }
 
 }
+

@@ -51,6 +51,7 @@ namespace exanb
     size_t m_nb_dyn_alloc = 0;
     unsigned int m_chunk_size = 1;
     unsigned int m_max_neighbors = 0; // maximum neighbors a particle can have in current data
+    uint64_t m_build_id = 0;          // incremented each time the lists are rebuilt: lets consumers cache derived data
     onika::memory::GenericHostAllocator m_alloc = {};
     
     GridChunkNeighborsData data() const ;
