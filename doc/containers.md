@@ -1,4 +1,37 @@
-# Building onika and exaNBody with HIP in a Docker/Podman container
+# Building onika and exaNBody in containers
+
+## Recommended: container-recipes
+
+Ready-made container recipes for onika, exaNBody and exaStamp are maintained in
+[Collab4exaNBody/container-recipes](https://github.com/Collab4exaNBody/container-recipes):
+
+| Folder | Variants | Image tags |
+|---|---|---|
+| `cpu/` | `--compiler gcc` / `--compiler clang` | `exanb:cpu-gcc`, `exanb:cpu-clang` |
+| `gpu/` | `--backend hip` (ROCm, default `gfx90a`) / `--backend cuda` (default `sm_80`) | `exanb:hip`, `exanb:cuda` |
+
+```bash
+git clone https://github.com/Collab4exaNBody/container-recipes.git
+container-recipes/gpu/build_image.sh --backend hip                     # main branches, gfx90a (MI250X)
+container-recipes/gpu/build_image.sh --backend hip --gpu-arch gfx942   # MI300
+container-recipes/gpu/build_image.sh --backend hip \
+    --onika-ref my-branch --exanbody-ref my-branch --no-exastamp      # any branch/tag/SHA
+container-recipes/gpu/build_image.sh --backend hip --local             # local checkouts, next to container-recipes/
+```
+
+The recipes start from a slim Ubuntu 24.04 image with only the ROCm packages
+the build needs. They apply every point explained below (HIP clang pinned to
+GCC 13, `ONIKA_USE_HIP`, check of the compiled `.cu` files), and they record
+the source commits in the image (`podman inspect` labels and
+`/opt/<code>/SOURCE_COMMIT`). See the
+[container-recipes README](https://github.com/Collab4exaNBody/container-recipes#readme)
+for all options, how to run the images on a GPU node, and the CPU test script.
+
+The rest of this page builds onika and exaNBody **by hand**, inside the
+`rocm/dev-ubuntu-22.04` image. Use it to work interactively in a container,
+or to understand what the recipes do.
+
+## Manual HIP build (ROCm dev image)
 
 This documents how to compile `onika` and `exaNBody` for AMD GPUs (HIP,
 `gfx90a`) using the `rocm/dev-ubuntu-22.04` image, on a machine without an
@@ -9,7 +42,7 @@ hardware. The same steps are used by the `cmake_hip.yml` (onika) and
 Every command below works with either `docker` or `podman`; podman-specific
 details are called out where they differ.
 
-## 1. Pull the image
+### 1. Pull the image
 
 ```bash
 docker pull rocm/dev-ubuntu-22.04:latest
@@ -34,7 +67,7 @@ then `sudo systemctl daemon-reload && sudo systemctl restart docker`.
 Podman is daemonless: it simply uses the `http_proxy`/`https_proxy`
 variables of the shell running `podman pull`.
 
-## 2. Launch the container
+### 2. Launch the container
 
 Source trees and the build directory are mounted at the **same paths** as on
 the host, so absolute paths in build scripts work unchanged:
@@ -72,14 +105,14 @@ podman run -it --rm --security-opt label=disable \
 Rootless podman maps the container's `root` to your own user, so files
 written to `${HIP_WORK_DIR}` belong to you on the host.
 
-## 3. Install CMake, yaml-cpp and MPI inside the container
+### 3. Install CMake, yaml-cpp and MPI inside the container
 
 The `rocm/dev-ubuntu-22.04` image ships **none of CMake, yaml-cpp or MPI**,
 and all three are required. The container runs as root, so no `sudo` is
 needed. Behind a proxy, export `http_proxy`/`https_proxy` inside the
 container first (the Docker daemon proxy settings do not propagate to it).
 
-### CMake (Kitware apt repository)
+#### CMake (Kitware apt repository)
 
 Ubuntu 22.04's CMake (3.22) is older than `onika`'s
 `cmake_minimum_required` (3.26). Kitware's apt repository provides a recent
@@ -99,7 +132,7 @@ cmake --version
 (`pip install cmake` also gives a recent `cmake`, but its `ccmake` is a
 non-working stub.)
 
-### yaml-cpp and MPI
+#### yaml-cpp and MPI
 
 Use the distribution packages; `find_package(yaml-cpp)` and
 `find_package(MPI)` then find them without any extra CMake flag:
@@ -108,9 +141,9 @@ Use the distribution packages; `find_package(yaml-cpp)` and
 apt-get install -y libyaml-cpp-dev libopenmpi-dev openmpi-bin
 ```
 
-## 4. Build
+### 4. Build
 
-### 4.1 Pin HIP clang to the C++ compiler's GCC
+#### 4.1 Pin HIP clang to the C++ compiler's GCC
 
 `.cu` files are compiled by ROCm's clang, which has no C++ standard library
 of its own: it uses the `libstdc++` of whatever GCC installation it detects,
@@ -133,7 +166,7 @@ and pass `-DCMAKE_HIP_FLAGS="--gcc-install-dir=${GCC_INSTALL_DIR}"` to
 **every** configure step below: `onika` does not export `CMAKE_HIP_FLAGS` to
 projects built on top of it.
 
-### 4.2 Build onika
+#### 4.2 Build onika
 
 ```bash
 #!/bin/bash
@@ -155,7 +188,7 @@ cmake -DCMAKE_BUILD_TYPE=Release \
 make -j8 install
 ```
 
-### 4.3 Build exaNBody
+#### 4.3 Build exaNBody
 
 ```bash
 #!/bin/bash
@@ -189,7 +222,7 @@ does not export it (check with
 enabled CMake **silently drops them**: the build succeeds, but every GPU
 kernel operator (`ghost_update_all`, snap, ...) is missing at runtime.
 
-### 4.4 Check that the `.cu` files were actually compiled
+#### 4.4 Check that the `.cu` files were actually compiled
 
 A successful build does not prove it, so check for the object files:
 
@@ -203,7 +236,7 @@ Both lists must be non-empty.
 If a configure step fails (e.g. a missing dependency), remove the build
 directory before trying again so CMake does not reuse a stale cache.
 
-## Notes
+### Notes
 
 Compiling for `gfx90a` does not require an AMD GPU on the build machine —
 only the HIP/ROCm compiler toolchain (provided by the `rocm/dev-*` image)
