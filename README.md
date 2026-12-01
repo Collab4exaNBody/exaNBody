@@ -1,3 +1,9 @@
+[![CPU](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake.yml)
+[![CUDA](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml)
+[![HIP](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml)
+[![ExaDEM](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/ExaDEM.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/ExaDEM.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+
 # exaNBody
 
 ![](doc/exaNBody-logo.png)
