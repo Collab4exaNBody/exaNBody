@@ -52,7 +52,8 @@ function(xnb_add_python_package)
   find_package(pybind11 QUIET)
   if(NOT pybind11_FOUND)
     include(FetchContent)
-    FetchContent_Declare(pybind11 GIT_REPOSITORY https://github.com/pybind/pybind11 GIT_TAG v2.13.6)
+    # same version as onika's fallback: the extension must share pyonika's pybind11 internals
+    FetchContent_Declare(pybind11 GIT_REPOSITORY https://github.com/pybind/pybind11 GIT_TAG v3.1.0)
     FetchContent_MakeAvailable(pybind11)
   endif()
 
@@ -62,6 +63,8 @@ function(xnb_add_python_package)
   if(PKG_EXTENSION)
     pybind11_add_module(${PKG_EXTENSION} ${PKG_SOURCES})
     target_include_directories(${PKG_EXTENSION} PRIVATE ${ONIKA_INCLUDE_DIRS} ${PKG_INCLUDE_DIRECTORIES})
+    # pybind11 first: ONIKA_INCLUDE_DIRS may hold a prefix with another pybind11 (e.g. /opt/homebrew/include)
+    target_include_directories(${PKG_EXTENSION} BEFORE PRIVATE $<TARGET_PROPERTY:pybind11::headers,INTERFACE_INCLUDE_DIRECTORIES>)
     # make onika::math types (Vec3d, IJK, ...) and logging available in namespace exanb, as for plugins
     target_compile_definitions(${PKG_EXTENSION} PRIVATE
       ONIKA_MATH_EXPORT_NAMESPACE=exanb ONIKA_SCG_EXPORT_NAMESPACE=exanb ONIKA_LOG_EXPORT_NAMESPACE=exanb
