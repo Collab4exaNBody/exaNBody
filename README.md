@@ -2,6 +2,7 @@
 [![CMake CUDA](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml)
 [![CMake HIP](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml)
 [![CMake macOS](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_macos.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_macos.yml)
+[![Python API](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/python.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/python.yml)
 [![ExaDEM](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/ExaDEM.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/ExaDEM.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
