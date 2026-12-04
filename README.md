@@ -1,9 +1,10 @@
-[![CMake GCC](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake.yml)
-[![CMake CUDA](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml)
-[![CMake HIP](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml)
-[![CMake macOS](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_macos.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_macos.yml)
+[![CPU GCC](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_gcc.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_gcc.yml)
+[![CPU Clang](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_clang.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_clang.yml)
+[![GPU CUDA](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cuda.yml)
+[![GPU HIP](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/hip.yml)
+[![ExaDEM](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/ExaDEM.yml/badge.svg?branch=main)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/ExaDEM.yml)
+[![CPU macOS](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_macos.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/cmake_macos.yml)
 [![Python API](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/python.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/python.yml)
-[![ExaDEM](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/ExaDEM.yml/badge.svg)](https://github.com/Collab4exaNBody/exaNBody/actions/workflows/ExaDEM.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 # exaNBody

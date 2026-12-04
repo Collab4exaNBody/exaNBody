@@ -571,6 +571,5 @@ void SNARealT<RealT>::compute_ncoeff()
     ncoeff = ncount;
 }
 
-template struct SnapInternal::SNARealT<double>;
-template struct SnapInternal::SNARealT<float>;
-
+template class SnapInternal::SNARealT<double>;
+template class SnapInternal::SNARealT<float>;
