@@ -2,6 +2,7 @@ name: CMake CPU (reusable)
 
 # Shared CPU build + tests, called by cmake_gcc.yml and cmake_clang.yml
 # (one workflow per compiler, so that each one gets its own README badge).
+
 on:
   workflow_call:
     inputs:
@@ -32,90 +33,90 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-    - uses: actions/checkout@v4
-      with:
-        persist-credentials: false
-    - uses: actions/setup-node@v4
-    - name: Install dependencies (yaml-cpp, lcov, MPI, compiler)
-      run: |
-        sudo apt-get update
-        sudo apt-get install -y libyaml-cpp-dev lcov mpich ${{inputs.packages}}
-        ${{inputs.cxx}} --version
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+      - name: Install dependencies (yaml-cpp, lcov, MPI, compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libyaml-cpp-dev lcov mpich ${{inputs.packages}}
+          ${{inputs.cxx}} --version
 
-    - name: Install EGL
-      run: sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev xvfb
+      - name: Install EGL
+        run: sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev xvfb
 
-    - name: Get EGLRender
-      run: |
-        git clone --depth 1 https://github.com/carrardt/EGLRender.git egl
-    # EGLRender is an external dependency, always built with the default compiler (GCC):
-    # it does not build with clang (constexpr acos() in uniform_camera_matrix.cpp), and a
-    # GCC-built library links fine with clang-built code (same libstdc++).
-    - name: Configure EGLRender
-      run: |
-        cmake -B ${{github.workspace}}/egl/build \
-              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
-              -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/egl/install
-      working-directory: ${{github.workspace}}/egl
-    - name: Build EGLRender
-      run: |
-        cmake --build ${{github.workspace}}/egl/build --target install --config ${{env.BUILD_TYPE}} -j 8
-      
-    # Build against the onika branch of the same name when it exists (e.g. hip-compilation), else main.
-    - name: Get Onika
-      run: |
-        URL=https://github.com/Collab4exaNBody/onika.git
-        REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-        git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
-        echo "Using onika branch ${REF}"
-        git clone --depth 1 --branch "${REF}" "${URL}"
-    - name: Configure Onika
-      run: |
-        cmake -B ${{github.workspace}}/onika/build \
-              -DCMAKE_C_COMPILER=${{inputs.cc}} \
-              -DCMAKE_CXX_COMPILER=${{inputs.cxx}} \
-              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
-              -DEGLRender_DIR=${{github.workspace}}/egl/install/lib/cmake \
-              -DONIKA_BUILD_CONTRIBS=ON \
-              -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/onika/install
-      working-directory: ${{github.workspace}}/onika
-    - name: Build Onika
-      run: |
-        cmake --build ${{github.workspace}}/onika/build --target install --config ${{env.BUILD_TYPE}} -j 8
-      
-    - name: Configure exaNBody
-      run: |
-        cmake -B ${{github.workspace}}/build \
-              -DCMAKE_C_COMPILER=${{inputs.cc}} \
-              -DCMAKE_CXX_COMPILER=${{inputs.cxx}} \
-              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
-              -Donika_DIR=${{github.workspace}}/onika/install \
-              -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/install \
-              -DEGLRender_DIR=${{github.workspace}}/egl/install/lib/cmake \
-              -DEXANB_BUILD_CONTRIB_EGL=ON \
-              -DEXANB_BUILD_CONTRIB_MD=ON \
-              -DEXANB_BUILD_MICROSTAMP=ON \
-              -DEXANB_BUILD_CONTRIB_PI=ON \
-              -DEXANB_BUILD_MICROCOSMOS=ON \
-              -DSNAP_CPU_USE_LOCKS=ON \
-              -DSNAP_FP32_MATH=OFF
-    - name: Build exaNBody
-      run: |
-        cmake --build ${{github.workspace}}/build --target install --config ${{env.BUILD_TYPE}} -j 8
+      - name: Get EGLRender
+        run: |
+          git clone --depth 1 https://github.com/carrardt/EGLRender.git egl
+      # EGLRender is an external dependency, always built with the default compiler (GCC):
+      # it does not build with clang (constexpr acos() in uniform_camera_matrix.cpp), and a
+      # GCC-built library links fine with clang-built code (same libstdc++).
+      - name: Configure EGLRender
+        run: |
+          cmake -B ${{github.workspace}}/egl/build \
+                -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+                -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/egl/install
+        working-directory: ${{github.workspace}}/egl
+      - name: Build EGLRender
+        run: |
+          cmake --build ${{github.workspace}}/egl/build --target install --config ${{env.BUILD_TYPE}} -j 8
 
-    - name: Run exaNBody Tests (EGL)
-      working-directory: ${{github.workspace}}/build
-      env:
-        LIBGL_ALWAYS_SOFTWARE: "1"
-        GALLIUM_DRIVER: llvmpipe
-        MESA_GL_VERSION_OVERRIDE: "4.6"
-        MESA_GLSL_VERSION_OVERRIDE: "460"
-      run: xvfb-run -a ctest -C ${{env.BUILD_TYPE}} -R "egl" --output-on-failure
+      # Build against the onika branch of the same name when it exists (e.g. hip-compilation), else main.
+      - name: Get Onika
+        run: |
+          URL=https://github.com/Collab4exaNBody/onika.git
+          REF="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          git ls-remote --exit-code --heads "${URL}" "${REF}" >/dev/null || REF=main
+          echo "Using onika branch ${REF}"
+          git clone --depth 1 --branch "${REF}" "${URL}"
+      - name: Configure Onika
+        run: |
+          cmake -B ${{github.workspace}}/onika/build \
+                -DCMAKE_C_COMPILER=${{inputs.cc}} \
+                -DCMAKE_CXX_COMPILER=${{inputs.cxx}} \
+                -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+                -DEGLRender_DIR=${{github.workspace}}/egl/install/lib/cmake \
+                -DONIKA_BUILD_CONTRIBS=ON \
+                -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/onika/install
+        working-directory: ${{github.workspace}}/onika
+      - name: Build Onika
+        run: |
+          cmake --build ${{github.workspace}}/onika/build --target install --config ${{env.BUILD_TYPE}} -j 8
 
-    - name: Run exaNBody Tests (Others)
-      working-directory: ${{github.workspace}}/build
-      run: ctest -C ${{env.BUILD_TYPE}} -E "egl" --output-on-failure
-      
+      - name: Configure exaNBody
+        run: |
+          cmake -B ${{github.workspace}}/build \
+                -DCMAKE_C_COMPILER=${{inputs.cc}} \
+                -DCMAKE_CXX_COMPILER=${{inputs.cxx}} \
+                -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+                -Donika_DIR=${{github.workspace}}/onika/install \
+                -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/install \
+                -DEGLRender_DIR=${{github.workspace}}/egl/install/lib/cmake \
+                -DEXANB_BUILD_CONTRIB_EGL=ON \
+                -DEXANB_BUILD_CONTRIB_MD=ON \
+                -DEXANB_BUILD_MICROSTAMP=ON \
+                -DEXANB_BUILD_CONTRIB_PI=ON \
+                -DEXANB_BUILD_MICROCOSMOS=ON \
+                -DSNAP_CPU_USE_LOCKS=ON \
+                -DSNAP_FP32_MATH=OFF
+      - name: Build exaNBody
+        run: |
+          cmake --build ${{github.workspace}}/build --target install --config ${{env.BUILD_TYPE}} -j 8
+
+      - name: Run exaNBody Tests (EGL)
+        working-directory: ${{github.workspace}}/build
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          MESA_GL_VERSION_OVERRIDE: "4.6"
+          MESA_GLSL_VERSION_OVERRIDE: "460"
+        run: xvfb-run -a ctest -C ${{env.BUILD_TYPE}} -R "egl" --output-on-failure
+
+      - name: Run exaNBody Tests (Others)
+        working-directory: ${{github.workspace}}/build
+        run: ctest -C ${{env.BUILD_TYPE}} -E "egl" --output-on-failure
+
     # - name: Get latest exaStamp release
     #   id: exastamp_release
     #   run: |
@@ -125,7 +126,7 @@ jobs:
     #   env:
     #     GH_TOKEN: ${{ github.token }}
     # - name: Get exaStamp
-    #   run: git clone --depth 1 --branch ${{ steps.exastamp_release.outputs.tag }} https://github.com/Collab4exaNBody/exaStamp.git        
+    #   run: git clone --depth 1 --branch ${{ steps.exastamp_release.outputs.tag }} https://github.com/Collab4exaNBody/exaStamp.git
     # - name: Configure exaStamp
     #   run: cmake -B ${{github.workspace}}/exaStamp/build -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} -DexaNBody_DIR=${{github.workspace}}/install -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/exaStamp/install
     #   working-directory: ${{github.workspace}}/exaStamp
