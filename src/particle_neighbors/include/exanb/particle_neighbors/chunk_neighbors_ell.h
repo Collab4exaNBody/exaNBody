@@ -49,6 +49,7 @@ under the License.
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <vector>
 
 namespace exanb
 {
@@ -181,56 +182,93 @@ namespace onika
 namespace exanb
 {
 
-  // Moves a managed memory range to the current GPU (to_device) or to the host. Only a hint : a refused prefetch
-  // (memory not managed, HSA_XNACK=0, ...) is ignored, the pages then move on access.
-  inline void ell_prefetch_managed( const void * p , size_t bytes , bool to_device )
+  // Plain device memory (not managed), grow only. Without GPU support it is never allocated.
+  struct EllDeviceBytes
   {
-#   ifdef ONIKA_CUDA_VERSION
-    if( p == nullptr || bytes == 0 ) return;
-#   ifdef ONIKA_HIP_VERSION
-    int dev = 0;
-    if( hipGetDevice( &dev ) != hipSuccess
-     || hipMemPrefetchAsync( p , bytes , to_device ? dev : hipCpuDeviceId , 0 ) != hipSuccess ) (void) hipGetLastError();
-#   else
-    int dev = 0;
-    if( cudaGetDevice( &dev ) != cudaSuccess ) { (void) cudaGetLastError(); return; }
-#   if CUDART_VERSION >= 13000
-    cudaMemLocation loc = {};
-    loc.type = to_device ? cudaMemLocationTypeDevice : cudaMemLocationTypeHost;
-    loc.id = to_device ? dev : 0;
-    if( cudaMemPrefetchAsync( p , bytes , loc , 0 , 0 ) != cudaSuccess ) (void) cudaGetLastError();
-#   else
-    if( cudaMemPrefetchAsync( p , bytes , to_device ? dev : cudaCpuDeviceId , 0 ) != cudaSuccess ) (void) cudaGetLastError();
-#   endif
-#   endif
-#   else
-    (void) p; (void) bytes; (void) to_device;
-#   endif
-  }
-
-  // Prefetches the chunk neighbor streams (stream pool, per cell streams allocated outside of it, stream table)
-  // to the GPU or back to the host, and waits for the transfers. The streams are written on the host : read by
-  // the GPU without prefetch, they move page by page on faults (slow on AMD GPUs with HSA_XNACK=1).
-  // Returns the number of cell streams allocated outside of the pool (prefetched one by one).
-  inline size_t ell_prefetch_chunk_streams( const GridChunkNeighbors& cn , bool to_device )
-  {
-    size_t n_dyn = 0;
-#   ifdef ONIKA_CUDA_VERSION
-    const auto& pool = cn.m_fixed_stream_pool;
-    if( pool.capacity() > 0 ) ell_prefetch_managed( pool.base_ptr() , pool.memory_bytes() , to_device );
-    const size_t n = cn.m_cell_stream.size();
-    for(size_t c=0;c<n;c++)
+    uint8_t * m_ptr = nullptr;
+    size_t m_capacity = 0;
+    size_t m_nb_alloc = 0;
+    EllDeviceBytes() = default;
+    EllDeviceBytes(const EllDeviceBytes&) = delete;
+    EllDeviceBytes& operator = (const EllDeviceBytes&) = delete;
+    ~EllDeviceBytes() { release(); }
+    inline void release()
     {
-      const uint16_t * st = cn.m_cell_stream[c];
-      if( st != nullptr && ! pool.contains( st ) ) { ell_prefetch_managed( st , cn.m_cell_stream_size[c] , to_device ); ++ n_dyn; }
+#     ifdef ONIKA_CUDA_VERSION
+      if( m_ptr != nullptr ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_FREE( m_ptr ) );
+#     endif
+      m_ptr = nullptr; m_capacity = 0;
     }
-    ell_prefetch_managed( cn.m_cell_stream.data() , n * sizeof(uint16_t*) , to_device );
-    ONIKA_CU_CHECK_ERRORS( ONIKA_CU_STREAM_SYNCHRONIZE( 0 ) );
-#   else
-    (void) cn; (void) to_device;
-#   endif
-    return n_dyn;
-  }
+    inline void reserve( size_t n )
+    {
+      if( n <= m_capacity ) return;
+      release();
+      ++ m_nb_alloc;
+      m_capacity = n + n / 16;
+#     ifdef ONIKA_CUDA_VERSION
+      void * p = nullptr;
+      ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MALLOC( &p , m_capacity ) );
+      m_ptr = static_cast<uint8_t*>( p );
+#     endif
+    }
+  };
+
+  // Device copy of the chunk neighbor streams. The streams are written on the host by the list builder, in
+  // managed memory : read by the GPU, they migrate page by page (on faults or by prefetch), at ~1.5-2 GB/s on
+  // MI250X, and back to the host at the next build. A copy (DMA) leaves the pages where they are and runs at
+  // the speed of the host-GPU link. The stream pool is copied as a whole (offsets kept), the few cell streams
+  // allocated outside of it are appended; the per cell pointer table is rebased on the copy.
+  struct EllStreamCopy
+  {
+    EllDeviceBytes m_data;
+    EllDeviceBytes m_table;
+    std::vector<const uint16_t *> m_host_table;
+    size_t m_bytes = 0;    // bytes copied by the last stage()
+    size_t m_n_dyn = 0;    // cell streams outside of the pool in the last stage()
+
+    inline const uint16_t * const * stage( const GridChunkNeighbors& cn )
+    {
+      static constexpr size_t AL = 256;
+      auto align = []( size_t x ) { return ( x + AL - 1 ) / AL * AL; };
+      const auto& pool = cn.m_fixed_stream_pool;
+      const size_t n = cn.m_cell_stream.size();
+      const size_t pool_bytes = align( pool.capacity() > 0 ? pool.memory_bytes() : 0 );
+      size_t dyn_bytes = 0;
+      m_n_dyn = 0;
+      for(size_t c=0;c<n;c++)
+      {
+        const uint16_t * st = cn.m_cell_stream[c];
+        if( st != nullptr && ! pool.contains( st ) ) { dyn_bytes += align( cn.m_cell_stream_size[c] ); ++ m_n_dyn; }
+      }
+      m_bytes = pool_bytes + dyn_bytes;
+      m_data.reserve( m_bytes );
+      m_table.reserve( n * sizeof(const uint16_t *) );
+      m_host_table.assign( n , nullptr );
+#     ifdef ONIKA_CUDA_VERSION
+      if( pool_bytes > 0 ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( m_data.m_ptr , pool.base_ptr() , pool.memory_bytes() , 0 ) );
+      size_t off = pool_bytes;
+      for(size_t c=0;c<n;c++)
+      {
+        const uint16_t * st = cn.m_cell_stream[c];
+        if( st == nullptr ) continue;
+        if( pool.contains( st ) )
+        {
+          m_host_table[c] = reinterpret_cast<const uint16_t *>( m_data.m_ptr + ( reinterpret_cast<const uint8_t *>(st) - pool.base_ptr() ) );
+        }
+        else
+        {
+          const size_t sz = cn.m_cell_stream_size[c];
+          ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( m_data.m_ptr + off , st , sz , 0 ) );
+          m_host_table[c] = reinterpret_cast<const uint16_t *>( m_data.m_ptr + off );
+          off += align( sz );
+        }
+      }
+      if( n > 0 ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( m_table.m_ptr , m_host_table.data() , n * sizeof(const uint16_t *) , 0 ) );
+      ONIKA_CU_CHECK_ERRORS( ONIKA_CU_STREAM_SYNCHRONIZE( 0 ) );
+#     endif
+      return reinterpret_cast<const uint16_t * const *>( m_table.m_ptr );
+    }
+  };
 
   // ELL list state. Only particles of the cells [gl, dims-gl) get a count; ghosts are only neighbors.
   struct EllNeighbors
@@ -238,6 +276,7 @@ namespace exanb
     EllBuffer<uint32_t> m_nbh;
     EllBuffer<uint32_t> m_count;
     EllBuffer<unsigned int> m_overflow;
+    EllStreamCopy m_streams;     // device copy of the chunk neighbor streams (GPU builds)
     uint64_t m_build_id = std::numeric_limits<uint64_t>::max();
     const void * m_chunk_neighbors = nullptr;   // the lists the ELL list was decoded from
     size_t m_ncells = 0;
@@ -289,35 +328,28 @@ namespace exanb
       m_overflow.reserve( 1 , false );
       m_overflow.data()[0] = 0;
       if( on_gpu ) grid.check_cells_are_gpu_addressable();
-      // streams to the GPU in bulk rather than page by page on faults
-      size_t n_dyn = 0;
-      if( on_gpu ) n_dyn = ell_prefetch_chunk_streams( chunk_neighbors , true );
+      const uint16_t * const * streams = on_gpu ? m_streams.stage( chunk_neighbors ) : chunk_neighbors.m_cell_stream.data();
       const auto t1 = std::chrono::steady_clock::now();
       ParallelExecutionSpace<3> build_cells = { {gl,gl,gl} , {dims.i-gl,dims.j-gl,dims.k-gl} };
       block_parallel_for( build_cells,
-                          ChunkNeighborsEllBuildFunctor<CellsT>{ cells, grid.cell_particle_offset_data(), chunk_neighbors.m_cell_stream.data(), dims,
+                          ChunkNeighborsEllBuildFunctor<CellsT>{ cells, grid.cell_particle_offset_data(), streams, dims,
                                                                  m_nbh.data(), m_count.data(), m_stride, m_width, m_overflow.data() },
                           make_pec() );
       if( m_overflow.data()[0] != 0 )
       {
         onika::fatal_error() << caller << ": "<<m_overflow.data()[0]<<" particles have more than m_max_neighbors="<<m_width<<" neighbors" << std::endl;
       }
-      const auto t2 = std::chrono::steady_clock::now();
-      // back to the host, where the next list build writes them (no GPU reads them until then : ELL users only
-      // read the ELL list)
-      if( on_gpu ) ell_prefetch_chunk_streams( chunk_neighbors , false );
       m_build_id = chunk_neighbors.m_build_id;
       m_chunk_neighbors = &chunk_neighbors;
       m_ncells = ncells;
       m_gl = gl;
       ++ m_nb_builds;
       using ms_t = std::chrono::duration<double,std::milli>;
-      const auto t3 = std::chrono::steady_clock::now();
+      const auto t2 = std::chrono::steady_clock::now();
       onika::ldbg << caller << ": ELL list rebuilt (#"<<m_nb_builds<<"), "<<nall<<" particles x "<<m_width<<" neighbors max ("
-           << (m_stride*m_width*sizeof(uint32_t))/(1024*1024) <<" MiB), "<<ms_t(t3-t0).count()<<" ms (prefetch to GPU "
-           << ms_t(t1-t0).count()<<" , decode "<<ms_t(t2-t1).count()<<" , prefetch to host "<<ms_t(t3-t2).count()
-           <<"), stream pool "<<chunk_neighbors.m_fixed_stream_pool.memory_bytes()/(1024*1024)<<" MiB + "<<n_dyn
-           <<" streams outside, allocations nbh="<<m_nbh.m_nb_alloc<<" count="<<m_count.m_nb_alloc<< std::endl;
+           << (m_stride*m_width*sizeof(uint32_t))/(1024*1024) <<" MiB), "<<ms_t(t2-t0).count()<<" ms (copy of the streams to the GPU "
+           << ms_t(t1-t0).count()<<" ms for "<<m_streams.m_bytes/(1024*1024)<<" MiB, "<<m_streams.m_n_dyn<<" streams outside of the pool ; decode "
+           << ms_t(t2-t1).count()<<" ms), allocations nbh="<<m_nbh.m_nb_alloc<<" count="<<m_count.m_nb_alloc<<" streams="<<m_streams.m_data.m_nb_alloc<< std::endl;
       return true;
     }
   };
