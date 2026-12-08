@@ -20,7 +20,7 @@
 # === Project ===
 # ===============
 cmake_minimum_required(VERSION 3.26)
-project(exaNBody LANGUAGES C CXX)
+project(exaNBody VERSION 2.2.0 LANGUAGES C CXX)
 set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Release RelWithDebInfo Debug)
 
 # install rpath: macOS dyld ignores LD_LIBRARY_PATH
