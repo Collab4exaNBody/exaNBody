@@ -47,6 +47,9 @@ under the License.
 
 #include <chrono>
 #include <cstdint>
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -213,18 +216,77 @@ namespace exanb
     }
   };
 
+  // Pinned (page-locked) host memory, grow only : the source of fast host to GPU DMA copies. Without GPU support,
+  // plain host memory (never used).
+  struct EllPinnedBytes
+  {
+    uint8_t * m_ptr = nullptr;
+    size_t m_capacity = 0;
+    EllPinnedBytes() = default;
+    EllPinnedBytes(const EllPinnedBytes&) = delete;
+    EllPinnedBytes& operator = (const EllPinnedBytes&) = delete;
+    ~EllPinnedBytes() { release(); }
+    inline void release()
+    {
+      if( m_ptr != nullptr )
+      {
+#       if defined(ONIKA_HIP_VERSION)
+        ONIKA_CU_CHECK_ERRORS( hipHostFree( m_ptr ) );
+#       elif defined(ONIKA_CUDA_VERSION)
+        ONIKA_CU_CHECK_ERRORS( cudaFreeHost( m_ptr ) );
+#       else
+        std::free( m_ptr );
+#       endif
+      }
+      m_ptr = nullptr; m_capacity = 0;
+    }
+    inline void reserve( size_t n )
+    {
+      if( n <= m_capacity ) return;
+      release();
+      m_capacity = n + n / 16;
+      void * p = nullptr;
+#     if defined(ONIKA_HIP_VERSION)
+      ONIKA_CU_CHECK_ERRORS( hipHostMalloc( &p , m_capacity , hipHostMallocDefault ) );
+#     elif defined(ONIKA_CUDA_VERSION)
+      ONIKA_CU_CHECK_ERRORS( cudaMallocHost( &p , m_capacity ) );
+#     else
+      p = std::malloc( m_capacity );
+#     endif
+      m_ptr = static_cast<uint8_t*>( p );
+    }
+  };
+
   // Device copy of the chunk neighbor streams. The streams are written on the host by the list builder, in
   // managed memory : read by the GPU, they migrate page by page (on faults or by prefetch), at ~1.5-2 GB/s on
-  // MI250X, and back to the host at the next build. A copy (DMA) leaves the pages where they are and runs at
-  // the speed of the host-GPU link. The stream pool is copied as a whole (offsets kept), the few cell streams
-  // allocated outside of it are appended; the per cell pointer table is rebased on the copy.
+  // MI250X, and back to the host at the next build. A copy from managed memory is no faster (0.5 GB/s on MI250X :
+  // not a direct DMA). So the host threads first copy the streams into a pinned buffer (host memory speed), then
+  // one DMA moves it to the device (host-GPU link speed); the managed pages stay on the host. The stream pool is
+  // copied as a whole (offsets kept), the few cell streams allocated outside of it are appended; the per cell
+  // pointer table is rebased on the device copy.
   struct EllStreamCopy
   {
     EllDeviceBytes m_data;
     EllDeviceBytes m_table;
+    EllPinnedBytes m_staging;
     std::vector<const uint16_t *> m_host_table;
     size_t m_bytes = 0;    // bytes copied by the last stage()
     size_t m_n_dyn = 0;    // cell streams outside of the pool in the last stage()
+    double m_host_ms = 0.; // last stage() : copy to the pinned buffer
+    double m_dma_ms = 0.;  // last stage() : DMA to the device (and pointer table)
+
+    // parallel memcpy (host threads), by blocks of 1 MiB
+    static inline void parallel_copy( uint8_t * dst , const uint8_t * src , size_t bytes )
+    {
+      static constexpr size_t B = size_t(1) << 20;
+      const ssize_t nb = ( bytes + B - 1 ) / B;
+#     pragma omp parallel for schedule(static)
+      for(ssize_t i=0;i<nb;i++)
+      {
+        const size_t o = size_t(i) * B;
+        std::memcpy( dst + o , src + o , std::min( B , bytes - o ) );
+      }
+    }
 
     inline const uint16_t * const * stage( const GridChunkNeighbors& cn )
     {
@@ -245,7 +307,10 @@ namespace exanb
       m_table.reserve( n * sizeof(const uint16_t *) );
       m_host_table.assign( n , nullptr );
 #     ifdef ONIKA_CUDA_VERSION
-      if( pool_bytes > 0 ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( m_data.m_ptr , pool.base_ptr() , pool.memory_bytes() , 0 ) );
+      using ms_t = std::chrono::duration<double,std::milli>;
+      const auto t0 = std::chrono::steady_clock::now();
+      m_staging.reserve( m_bytes );
+      if( pool_bytes > 0 ) parallel_copy( m_staging.m_ptr , pool.base_ptr() , pool.memory_bytes() );
       size_t off = pool_bytes;
       for(size_t c=0;c<n;c++)
       {
@@ -258,13 +323,18 @@ namespace exanb
         else
         {
           const size_t sz = cn.m_cell_stream_size[c];
-          ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( m_data.m_ptr + off , st , sz , 0 ) );
+          std::memcpy( m_staging.m_ptr + off , st , sz );
           m_host_table[c] = reinterpret_cast<const uint16_t *>( m_data.m_ptr + off );
           off += align( sz );
         }
       }
+      const auto t1 = std::chrono::steady_clock::now();
+      if( m_bytes > 0 ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( m_data.m_ptr , m_staging.m_ptr , m_bytes , 0 ) );
       if( n > 0 ) ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( m_table.m_ptr , m_host_table.data() , n * sizeof(const uint16_t *) , 0 ) );
       ONIKA_CU_CHECK_ERRORS( ONIKA_CU_STREAM_SYNCHRONIZE( 0 ) );
+      const auto t2 = std::chrono::steady_clock::now();
+      m_host_ms = ms_t(t1-t0).count();
+      m_dma_ms = ms_t(t2-t1).count();
 #     endif
       return reinterpret_cast<const uint16_t * const *>( m_table.m_ptr );
     }
@@ -348,7 +418,8 @@ namespace exanb
       const auto t2 = std::chrono::steady_clock::now();
       onika::ldbg << caller << ": ELL list rebuilt (#"<<m_nb_builds<<"), "<<nall<<" particles x "<<m_width<<" neighbors max ("
            << (m_stride*m_width*sizeof(uint32_t))/(1024*1024) <<" MiB), "<<ms_t(t2-t0).count()<<" ms (copy of the streams to the GPU "
-           << ms_t(t1-t0).count()<<" ms for "<<m_streams.m_bytes/(1024*1024)<<" MiB, "<<m_streams.m_n_dyn<<" streams outside of the pool ; decode "
+           << ms_t(t1-t0).count()<<" ms for "<<m_streams.m_bytes/(1024*1024)<<" MiB : to pinned memory "<<m_streams.m_host_ms
+           <<" ms, DMA "<<m_streams.m_dma_ms<<" ms, "<<m_streams.m_n_dyn<<" streams outside of the pool ; decode "
            << ms_t(t2-t1).count()<<" ms), allocations nbh="<<m_nbh.m_nb_alloc<<" count="<<m_count.m_nb_alloc<<" streams="<<m_streams.m_data.m_nb_alloc<< std::endl;
       return true;
     }
