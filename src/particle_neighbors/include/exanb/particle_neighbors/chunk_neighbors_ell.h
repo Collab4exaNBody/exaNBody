@@ -45,6 +45,7 @@ under the License.
 #include <exanb/core/grid_algorithm.h>
 #include <exanb/particle_neighbors/chunk_neighbors.h>
 
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -59,6 +60,7 @@ namespace exanb
   {
     T * m_ptr = nullptr;
     size_t m_capacity = 0;
+    size_t m_nb_alloc = 0;   // number of (re)allocations, for diagnostics
     EllBuffer() = default;
     EllBuffer(const EllBuffer&) = delete;
     EllBuffer& operator = (const EllBuffer&) = delete;
@@ -72,6 +74,7 @@ namespace exanb
     {
       if( n <= m_capacity ) return;
       release();
+      ++ m_nb_alloc;
       m_capacity = n + n / 16;
       m_ptr = onika::memory::CudaManagedAllocator<T>{}.allocate( m_capacity );
 #     ifdef ONIKA_HIP_VERSION
@@ -214,6 +217,7 @@ namespace exanb
       const bool rebuild = ( chunk_neighbors.m_build_id != m_build_id ) || ( ncells != m_ncells ) || ( gl != m_gl )
                         || ( m_chunk_neighbors != static_cast<const void*>( &chunk_neighbors ) );
       if( ! rebuild ) return false;
+      const auto t0 = std::chrono::steady_clock::now();
 
       if( chunk_neighbors.m_chunk_size != 1 )
       {
@@ -248,8 +252,10 @@ namespace exanb
       m_ncells = ncells;
       m_gl = gl;
       ++ m_nb_builds;
+      const double ms = std::chrono::duration<double,std::milli>( std::chrono::steady_clock::now() - t0 ).count();
       onika::ldbg << caller << ": ELL list rebuilt (#"<<m_nb_builds<<"), "<<nall<<" particles x "<<m_width<<" neighbors max ("
-           << (m_stride*m_width*sizeof(uint32_t))/(1024*1024) <<" MiB)" << std::endl;
+           << (m_stride*m_width*sizeof(uint32_t))/(1024*1024) <<" MiB), "<<ms<<" ms, allocations nbh="<<m_nbh.m_nb_alloc
+           <<" count="<<m_count.m_nb_alloc<< std::endl;
       return true;
     }
   };
