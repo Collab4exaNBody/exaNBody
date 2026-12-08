@@ -573,4 +573,3 @@ void SNARealT<RealT>::compute_ncoeff()
 
 template class SnapInternal::SNARealT<double>;
 template class SnapInternal::SNARealT<float>;
-
