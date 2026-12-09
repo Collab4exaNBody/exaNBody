@@ -44,7 +44,7 @@ from pyonika import (  # noqa: F401  (re-exported API)
     OperatorSlotBase,
     OnikaError,
 )
-from ._paths import ONIKA_INSTALL_DIR, XNB_INSTALL_DIR
+from ._paths import ONIKA_INSTALL_DIR, XNB_INSTALL_DIR, __version__  # noqa: F401  (exaNBody version)
 
 # Public constant: root of the installed exaNBody share tree.
 XNB_SHARE_DIR = os.path.join(XNB_INSTALL_DIR, "share")

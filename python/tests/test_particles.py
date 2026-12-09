@@ -22,6 +22,16 @@ def solar_system(tmp_path, monkeypatch):
     xnb.end(ctx)
 
 
+def test_version():
+    # exaNBody's CMake project version, also the package metadata version
+    from importlib.metadata import PackageNotFoundError, version
+    assert xnb.__version__.count(".") == 2
+    try:
+        assert version("pyexanbody") == xnb.__version__
+    except PackageNotFoundError:
+        pass  # used from the build tree, not installed as a distribution
+
+
 def test_particles(solar_system):
     p = xnb.particles(solar_system)
     assert p is not None
