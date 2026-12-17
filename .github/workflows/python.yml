@@ -1,0 +1,77 @@
+name: Python API
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# a new push to a pull request cancels the run still going on its previous commit (runs on main are never cancelled)
+concurrency:
+  group: python-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  # Python package (pyexanbody, on top of onika's pyonika), built for the oldest and newest supported Python versions.
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13"]
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{matrix.python-version}}
+    - name: Install dependencies (yaml-cpp, MPI, pybind11, numpy, pytest)
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libyaml-cpp-dev mpich
+        python -m pip install pybind11 numpy pytest
+        echo "PYBIND11_DIR=$(python -m pybind11 --cmakedir)" >> $GITHUB_ENV
+
+    - name: Get Onika
+      run: git clone --depth 1 https://github.com/Collab4exaNBody/onika.git
+    - name: Configure Onika (Python bindings enabled)
+      run: |
+        cmake -S onika -B ${{github.workspace}}/onika/build \
+              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+              -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/onika/install \
+              -DONIKA_BUILD_PYTHON=ON \
+              -DPython3_EXECUTABLE=$(which python) \
+              -Dpybind11_DIR=$PYBIND11_DIR
+    - name: Build Onika
+      run: cmake --build ${{github.workspace}}/onika/build --target install --config ${{env.BUILD_TYPE}} -j 8
+
+    # the pyexanbody tests run the microCosmos solar_system sample
+    - name: Configure exaNBody (Python package enabled)
+      run: |
+        cmake -B ${{github.workspace}}/build \
+              -DCMAKE_BUILD_TYPE=${{env.BUILD_TYPE}} \
+              -DCMAKE_INSTALL_PREFIX=${{github.workspace}}/install \
+              -Donika_DIR=${{github.workspace}}/onika/install \
+              -DEXANB_BUILD_CONTRIB_PI=ON \
+              -DEXANB_BUILD_MICROCOSMOS=ON \
+              -DEXANB_BUILD_PYTHON=ON \
+              -DPython3_EXECUTABLE=$(which python) \
+              -Dpybind11_DIR=$PYBIND11_DIR
+    - name: Build exaNBody
+      run: cmake --build ${{github.workspace}}/build --target install --config ${{env.BUILD_TYPE}} -j 8
+    - name: Run pyexanbody Tests
+      working-directory: ${{github.workspace}}/build
+      run: ctest -R pyexanbody --output-on-failure
+
+    # The ctest entry uses the build tree; this checks the installed packages, as documented:
+    # pip install <onika prefix>/python <exaNBody prefix>/python, then no environment setup at all.
+    - name: Run pyexanbody Tests from the installed packages
+      working-directory: ${{runner.temp}}
+      run: |
+        python -m pip install ${{github.workspace}}/onika/install/python ${{github.workspace}}/install/python
+        python -c 'import pyexanbody, sys; assert not pyexanbody.__file__.startswith(sys.argv[1]), pyexanbody.__file__' ${{github.workspace}}
+        python -m pytest -q -p no:cacheprovider ${{github.workspace}}/python/tests

@@ -155,7 +155,7 @@ namespace exanb
     // number of flying messages
     int active_sends = 0;
     int active_recvs = 0;
-    int request_count = 0;
+    [[maybe_unused]] int request_count = 0;
 
     // ***************** async receive start ******************
     request_count = active_recvs = ghost_comm_buffers.start_mpi_receives(comm, comm_tag, rank);

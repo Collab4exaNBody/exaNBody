@@ -1,4 +1,4 @@
-name: Check ExaDEM
+name: ExaDEM
 
 on:
   push:
