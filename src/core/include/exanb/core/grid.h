@@ -163,7 +163,10 @@ namespace exanb
     inline size_t number_of_particles() const
     {
       assert(m_cell_particle_offset.size()==(number_of_cells()+1)); 
-      return m_cell_particle_offset[number_of_cells()]; 
+      assert(m_number_of_particles==m_cell_particle_offset[number_of_cells()]);
+      // host-side copy of the last offset: m_cell_particle_offset is unified (managed) memory read by GPU kernels,
+      // reading it here would fault its page back to the host every time a kernel has just used it
+      return m_number_of_particles;
     }
 
     // get spatial bounds of the grid
@@ -329,6 +332,7 @@ namespace exanb
         total_particles += cell_number_of_particles(i);
       }
       m_cell_particle_offset.back() = total_particles;
+      m_number_of_particles = total_particles;
 
       // also rebuild particle ghost flag array
       m_ghost_particle.assign( (total_particles+63)/64 , 0 );
@@ -447,11 +451,13 @@ namespace exanb
       , m_cell_size( other.m_cell_size )
       , m_max_neighbor_distance( other.m_max_neighbor_distance )
       , m_cell_particle_offset( std::move( other.m_cell_particle_offset ) )
+      , m_number_of_particles( other.m_number_of_particles )
       , m_cells( std::move( other.m_cells ) )
       , m_cell_allocator( std::move( other.m_cell_allocator ) )
     {
       other.m_dimension = IJK{0,0,0};
       other.m_max_neighbor_distance = 0;
+      other.m_number_of_particles = 0;
       assert( other.m_cell_particle_offset.size() == 0 );
       other.m_cell_allocator = nullptr; // just in case
       assert( other.m_cells.size() == 0 );
@@ -471,6 +477,7 @@ namespace exanb
       m_cell_size = other.m_cell_size;
       m_max_neighbor_distance = other.m_max_neighbor_distance;
       m_cell_particle_offset = other.m_cell_particle_offset;
+      m_number_of_particles = other.m_number_of_particles;
       m_cell_allocator = other.m_cell_allocator;
       size_t n_cells = other.m_cells.size();
       m_cells.resize( n_cells );
@@ -490,6 +497,8 @@ namespace exanb
       m_cell_size = other.m_cell_size;
       m_max_neighbor_distance = other.m_max_neighbor_distance;
       m_cell_particle_offset = std::move( other.m_cell_particle_offset );
+      m_number_of_particles = other.m_number_of_particles;
+      other.m_number_of_particles = 0;
       m_cell_allocator = std::move( other.m_cell_allocator );
       m_cells = std::move( other.m_cells );
       other.m_dimension = IJK{0,0,0};
@@ -671,6 +680,7 @@ namespace exanb
     double m_cell_size = 1.;
     double m_max_neighbor_distance = 0.;
     onika::memory::CudaMMVector<size_t> m_cell_particle_offset;
+    size_t m_number_of_particles = 0; // == m_cell_particle_offset.back(), kept in host memory
     onika::memory::CudaMMVector< uint64_t > m_ghost_particle; // size = number of particles / 64 (rounded to upper 64 multiple)
     uint64_t const * __restrict__ m_ghost_particle_ptr = nullptr;
       
