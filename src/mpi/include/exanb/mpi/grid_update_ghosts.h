@@ -59,10 +59,11 @@ namespace exanb
   staging_buffer option requires to perform a CPU copy to a CPU allocated buffer of messages to be sent and received messages to be unpacked, in case of a non GPU-Aware MPi implementation
   serialize_pack_sends requires to wait until all send packets are filled before starting to send the first one
   gpu_packing allows pack/unpack operations to execute on the GPU
+  batch_partners packs (resp. unpacks) messages of all partners with a single parallel operation, instead of one per partner
   */
   template <class LDBGT, class GridT, class UpdateGhostsScratchT, class PECFuncT, class PEQFuncT, class FieldAccTupleT, bool CreateParticles = false> static inline void grid_update_ghosts(LDBGT &ldbg, MPI_Comm comm, GhostCommunicationScheme &comm_scheme, GridT *gridp, const Domain &domain, GridCellValues *grid_cell_values, UpdateGhostsScratchT &ghost_comm_buffers, const PECFuncT &parallel_execution_context, const PEQFuncT &parallel_execution_queue, const FieldAccTupleT &update_fields, const UpdateGhostConfig &config, std::integral_constant<bool, CreateParticles> create_cell_particles = {})
   {
-    auto [alloc_on_device, comm_tag, gpu_buffer_pack, async_buffer_pack, staging_buffer, serialize_pack_send, wait_all] = config;
+    auto [alloc_on_device, comm_tag, gpu_buffer_pack, async_buffer_pack, staging_buffer, serialize_pack_send, wait_all, batch_partners] = config;
 
     const bool has_opt_field = field_tuple_contains_optional_field(update_fields);
     const bool has_field_span = field_tuple_contains_field_span(update_fields);
@@ -141,8 +142,12 @@ namespace exanb
     if (gridp != nullptr)
       cells_accessor = gridp->cells_accessor();
 
+    // batch tables live where functors execute. packing on GPU without device side buffers is not supported in batch mode
+    if (gpu_buffer_pack && alloc_on_device == nullptr)
+      batch_partners = false;
+
     // ***************** send/receive buffers resize ******************
-    ghost_comm_buffers.update_from_comm_scheme(rank, comm_scheme, ghost_comm_buffers, cells_accessor, cell_scalars, cell_scalar_components, update_fields, ghost_boundary, alloc_on_device, staging_buffer, async_buffer_pack);
+    ghost_comm_buffers.update_from_comm_scheme(rank, comm_scheme, ghost_comm_buffers, cells_accessor, cell_scalars, cell_scalar_components, update_fields, ghost_boundary, alloc_on_device, staging_buffer, async_buffer_pack, batch_partners, gpu_buffer_pack);
     ghost_comm_buffers.reactivate_requests();
 
     // ***************** resize cells if needed ******************
@@ -161,11 +166,13 @@ namespace exanb
     request_count = active_recvs = ghost_comm_buffers.start_mpi_receives(comm, comm_tag, rank);
 
     // ***************** initiate buffer sends ******************
-    if (serialize_pack_send)
+    // when all partners are packed at once, there is nothing to gain from sending messages as they are ready
+    const bool wait_pack_end = serialize_pack_send || batch_partners;
+    if (wait_pack_end)
       parallel_execution_queue().wait();
     while (active_sends < active_send_packs)
     {
-      active_sends += ghost_comm_buffers.start_ready_mpi_sends(parallel_execution_queue, comm, comm_tag, rank, serialize_pack_send);
+      active_sends += ghost_comm_buffers.start_ready_mpi_sends(parallel_execution_queue, comm, comm_tag, rank, wait_pack_end);
     }
     request_count += active_sends;
 
@@ -179,7 +186,7 @@ namespace exanb
     {
       assert(ghost_comm_buffers.send_info(rank).buffer_size == ghost_comm_buffers.recv_info(rank).buffer_size);
       ldbg << "UpdateGhosts: loopback buffer size=" << ghost_comm_buffers.send_info(rank).buffer_size << std::endl;
-      if (!serialize_pack_send)
+      if (!wait_pack_end)
       {
         parallel_execution_queue().wait(ghost_comm_buffers.pack_functor_lane[rank]);
       }
@@ -188,9 +195,18 @@ namespace exanb
 
     const size_t ghost_cells_recv = ghost_comm_buffers.wait_mpi_messages(parallel_execution_queue, parallel_execution_context, rank, wait_all, gpu_buffer_pack);
 
-    for (int p = 0; p < nprocs; p++)
+    if (batch_partners)
     {
-      parallel_execution_queue().wait(ghost_comm_buffers.unpack_functor_lane[p]);
+      // all messages have been received, unpack them all (including loopback) at once
+      ghost_comm_buffers.start_unpack_batch(parallel_execution_queue, parallel_execution_context, gpu_buffer_pack);
+      parallel_execution_queue().wait();
+    }
+    else
+    {
+      for (int p = 0; p < nprocs; p++)
+      {
+        parallel_execution_queue().wait(ghost_comm_buffers.unpack_functor_lane[p]);
+      }
     }
 
     if (create_cell_particles)
