@@ -23,6 +23,8 @@ under the License.
 #include <onika/soatl/field_tuple.h>
 #include <onika/memory/allocator.h>
 #include <vector>
+#include <cstdlib>
+#include <cstring>
 #include <onika/parallel/block_parallel_for.h>
 #include <exanb/mpi/ghosts_comm_scheme.h>
 #include <exanb/core/grid_particle_field_accessor.h>
@@ -58,6 +60,55 @@ namespace exanb
       }
     };
 
+    /*
+    Host side staging buffer for MPI messages. When packing/unpacking runs on a GPU, the buffer is page-locked
+    (ONIKA_CU_MALLOC_HOST) : device <-> host copies to/from pageable memory are executed synchronously inside
+    the memcpy call, one partner after the other, while copies to/from page-locked memory are really asynchronous
+    and overlap across execution lanes.
+    */
+    struct UpdateGhostStagingBuffer
+    {
+      uint8_t * m_ptr = nullptr;
+      size_t m_size = 0;
+      bool m_page_locked = false;
+
+      UpdateGhostStagingBuffer() = default;
+      UpdateGhostStagingBuffer(const UpdateGhostStagingBuffer&) = delete;
+      UpdateGhostStagingBuffer& operator = (const UpdateGhostStagingBuffer&) = delete;
+      inline ~UpdateGhostStagingBuffer() { clear(); }
+
+      inline uint8_t* data() { return m_ptr; }
+      inline size_t size() const { return m_size; }
+      inline bool empty() const { return m_size == 0; }
+
+      inline void clear()
+      {
+        if( m_ptr != nullptr )
+        {
+          if( m_page_locked ) { ONIKA_CU_CHECK_ERRORS( ONIKA_CU_FREE_HOST( m_ptr ) ); }
+          else { std::free( m_ptr ); }
+        }
+        m_ptr = nullptr;
+        m_size = 0;
+        m_page_locked = false;
+      }
+
+      inline void resize(size_t sz, bool page_locked)
+      {
+        if( sz == m_size && page_locked == m_page_locked ) return;
+        clear();
+        if( sz > 0 )
+        {
+          if( page_locked ) { ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MALLOC_HOST( & m_ptr , sz ) ); }
+          else { m_ptr = (uint8_t*) std::malloc( sz ); }
+          if( m_ptr == nullptr ) { fatal_error() << "cannot allocate ghost update staging buffer ("<<sz<<" bytes)"<<std::endl; }
+          std::memset( m_ptr , 0 , sz );
+          m_size = sz;
+          m_page_locked = page_locked;
+        }
+      }
+    };
+
     struct UpdateGhostMpiBuffer
     {
       static constexpr size_t MPI_BUFFER_ALIGN = 4096;
@@ -66,7 +117,7 @@ namespace exanb
       static constexpr size_t MPI_BUFFER_ALIGN_MASK = ~ MPI_BUFFER_ALIGN_PAD;
 
       onika::cuda::CudaDeviceStorage<uint8_t> m_device_buffer;
-      std::vector<uint8_t> m_host_buffer;
+      UpdateGhostStagingBuffer m_host_buffer;
       onika::cuda::CudaDevice * m_cuda_device = nullptr;
 
       static inline constexpr std::ptrdiff_t aligned_ptr_diff(std::ptrdiff_t p)
@@ -108,7 +159,6 @@ namespace exanb
       {
         m_device_buffer.reset();
         m_host_buffer.clear();
-        m_host_buffer.shrink_to_fit();
       }
 
       inline void resize(size_t req_sz, bool mpi_staging = false )
@@ -123,14 +173,13 @@ namespace exanb
               m_device_buffer = onika::cuda::CudaDeviceStorage<uint8_t>::New( *m_cuda_device , alloc_size );
             }
           }
-          m_host_buffer.clear();
           if( m_cuda_device == nullptr || mpi_staging )
           {
-            m_host_buffer.resize( alloc_size );
+            m_host_buffer.resize( alloc_size , m_cuda_device != nullptr );
           }
           else
           {
-            m_host_buffer.shrink_to_fit();
+            m_host_buffer.clear();
           }
         }
         else
