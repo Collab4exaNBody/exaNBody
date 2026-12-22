@@ -116,6 +116,14 @@ namespace exanb
   // ==== OpenMP parallel for style impelmentation ====
   // cells are dispatched to threads using a "#pragma omp parallel for" construct
 
+  namespace compute_pair_details
+  {
+    // neighbor iterators that have a device memory copy of their data switch to it, others are left unchanged
+    template<class NbhT> static inline auto nbh_use_device_streams( NbhT& nbh , int ) -> decltype( nbh.use_device_streams() ) { return nbh.use_device_streams(); }
+    template<class NbhT> static inline void nbh_use_device_streams( NbhT& , long ) {}
+    template<class NbhT> static inline void nbh_use_device_streams( NbhT& nbh ) { nbh_use_device_streams( nbh , 0 ); }
+  }
+
   template<class GridT, class OptionalArgsT, class ComputePairBufferFactoryT, class FuncT, class PosFieldsT, bool ForceUseCellsAccessor=false,class... FieldAccT >
   static inline
   onika::parallel::ParallelExecutionWrapper
@@ -172,6 +180,13 @@ namespace exanb
     else cells = grid.kernel_cells( gpu_exec );
 
     assert( optional.nbh.m_chunk_size == 1 );
+    if( gpu_exec )
+    {
+      // same for the neighbor streams
+      OptionalArgsT device_optional = optional;
+      compute_pair_details::nbh_use_device_streams( device_optional.nbh );
+      return block_parallel_for( parallel_range, make_compute_particle_pair_functor(cells,cellprof,dims,gl,func,rcut2,device_optional,cpbuf_factory,cpfields,posfields) , exec_ctx , bpfor_opts );
+    }
     return block_parallel_for( parallel_range, make_compute_particle_pair_functor(cells,cellprof,dims,gl,func,rcut2,optional,cpbuf_factory,cpfields,posfields) , exec_ctx , bpfor_opts );
   }
 

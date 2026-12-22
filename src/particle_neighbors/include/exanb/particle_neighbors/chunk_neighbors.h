@@ -20,6 +20,7 @@ under the License.
 
 #include <cstdint>
 #include <onika/memory/allocator.h>
+#include <onika/memory/device_mirror.h>
 #include <onika/memory/memory_partition.h>
 #include <onika/memory/memory_usage.h>
 #include <onika/cuda/cuda.h>
@@ -53,8 +54,18 @@ namespace exanb
     unsigned int m_max_neighbors = 0; // maximum neighbors a particle can have in current data
     uint64_t m_build_id = 0; // incremented each time the lists are rebuilt: lets consumers cache derived data
     onika::memory::GenericHostAllocator m_alloc = {};
+
+    // device memory copy of the streams and of the table of stream pointers (see device_data())
+    mutable onika::memory::DeviceBuffer m_device_streams;
+    mutable onika::memory::DeviceBuffer m_device_cell_stream;
     
     GridChunkNeighborsData data() const ;
+
+    // Table of stream pointers for kernels working on device memory : same content as data(), streams and table
+    // being read only copies held in device memory, refreshed when the lists are rebuilt (m_build_id).
+    // Returns nullptr if device mirroring is not available or disabled, data() must be used then.
+    GridChunkNeighborsData device_data() const ;
+
     const uint16_t * cell_stream(size_t i) const ;
     size_t cell_stream_size(size_t i) const ;
     size_t number_of_cells() const;
@@ -126,7 +137,17 @@ namespace exanb
     using is_symmetrical_t = onika::BoolConst<Symmetric>;
     GridChunkNeighborsData m_nbh_streams = nullptr;
     unsigned int m_chunk_size = 1;
-    inline GridChunkNeighborsLightWeightIt(const GridChunkNeighbors& chnbh) : m_nbh_streams(chnbh.m_cell_stream.data()) , m_chunk_size(chnbh.m_chunk_size) {}
+    const GridChunkNeighbors* m_chnbh = nullptr; // host side only
+    inline GridChunkNeighborsLightWeightIt(const GridChunkNeighbors& chnbh) : m_nbh_streams(chnbh.m_cell_stream.data()) , m_chunk_size(chnbh.m_chunk_size) , m_chnbh(&chnbh) {}
+    // to be called on the host, for an iterator that is going to be used by a device kernel only
+    inline void use_device_streams()
+    {
+      if( m_chnbh != nullptr )
+      {
+        const GridChunkNeighborsData d = m_chnbh->device_data();
+        if( d != nullptr ) m_nbh_streams = d;
+      }
+    }
     ONIKA_HOST_DEVICE_FUNC inline static constexpr is_symmetrical_t is_symmetrical() { return {}; }
   };
 
