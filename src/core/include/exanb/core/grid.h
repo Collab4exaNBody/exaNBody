@@ -21,6 +21,7 @@ under the License.
 
 #include <onika/thread.h>
 #include <onika/memory/allocator.h>
+#include <onika/memory/device_mirror.h>
 #include <onika/cuda/cuda.h>
 #include <onika/cuda/stl_adaptors.h>
 #include <onika/math/basic_types.h>
@@ -39,6 +40,8 @@ under the License.
 #include <vector>
 #include <type_traits>
 #include <memory>
+#include <mutex>
+#include <cstring>
 
 #include <iostream>
 
@@ -241,6 +244,8 @@ namespace exanb
     inline void set_dimension(IJK dims)
     {
       m_dimension = dims;
+      onika::memory::DeviceMirror::host_write();
+      m_device_cells.invalidate();
       m_cells.resize( grid_cell_count(m_dimension) );
       update_cell_profiling_storage(); 
     }
@@ -276,29 +281,97 @@ namespace exanb
       using AllocT = pfa_allocator_impl_from_field_ids_t< onika::memory::DefaultAllocator, onika::memory::DEFAULT_ALIGNMENT, onika::memory::DEFAULT_CHUNK_SIZE, FilteredSubSet >;
       m_cell_allocator = std::make_shared< AllocT >();
       m_cell_allocator->set_gpu_addressable_allocation( GenericHostAllocator::cuda_enabled() );
+      // particle arrays get a device memory counterpart when the device supports it (see onika/memory/device_mirror.h)
+      m_cell_allocator->set_device_mirrored( GenericHostAllocator::cuda_enabled() );
     }
     
-    ONIKA_HOST_DEVICE_FUNC inline       CellParticles* cells()       { return onika::cuda::vector_data(m_cells); }
-    ONIKA_HOST_DEVICE_FUNC inline const CellParticles* cells() const { return onika::cuda::vector_data(m_cells); }
+    /*
+      Host side access to the cells. When the particle arrays have a device memory counterpart (device mirror),
+      these accessors make the host side valid first : the non const ones declare a host modification (the device
+      side is refreshed before the next kernel that uses it), the const ones a host read.
+      A pointer obtained here must not be kept across a kernel launched with kernel_cells()/kernel_cells_accessor().
+    */
+    inline       CellParticles* cells()       { onika::memory::DeviceMirror::host_write(); return onika::cuda::vector_data(m_cells); }
+    inline const CellParticles* cells() const { onika::memory::DeviceMirror::host_read(); return onika::cuda::vector_data(m_cells); }
 
-    ONIKA_HOST_DEVICE_FUNC inline auto cells_accessor()       { return make_cells_accessor      ( onika::cuda::vector_data(m_cells) , onika::cuda::vector_data(m_cell_particle_offset) ); }
-    ONIKA_HOST_DEVICE_FUNC inline auto cells_accessor() const { return make_cells_const_accessor( onika::cuda::vector_data(m_cells) , onika::cuda::vector_data(m_cell_particle_offset) ); }
+    inline auto cells_accessor()       { onika::memory::DeviceMirror::host_write(); return make_cells_accessor      ( onika::cuda::vector_data(m_cells) , onika::cuda::vector_data(m_cell_particle_offset) ); }
+    inline auto cells_accessor() const { onika::memory::DeviceMirror::host_read(); return make_cells_const_accessor( onika::cuda::vector_data(m_cells) , onika::cuda::vector_data(m_cell_particle_offset) ); }
     
-    inline       CellParticles& cell(IJK loc)       { return m_cells[grid_ijk_to_index(m_dimension,loc)]; }
-    inline const CellParticles& cell(IJK loc) const { return m_cells[grid_ijk_to_index(m_dimension,loc)]; }
+    inline       CellParticles& cell(IJK loc)       { onika::memory::DeviceMirror::host_write(); return m_cells[grid_ijk_to_index(m_dimension,loc)]; }
+    inline const CellParticles& cell(IJK loc) const { onika::memory::DeviceMirror::host_read(); return m_cells[grid_ijk_to_index(m_dimension,loc)]; }
 
-    inline       CellParticles& cell(size_t index)       { return m_cells[index]; }
-    inline const CellParticles& cell(size_t index) const { return m_cells[index]; }
+    inline       CellParticles& cell(size_t index)       { onika::memory::DeviceMirror::host_write(); return m_cells[index]; }
+    inline const CellParticles& cell(size_t index) const { onika::memory::DeviceMirror::host_read(); return m_cells[index]; }
+
+    /*
+      Cells table for the kernels. With gpu==true (the caller knows the kernel runs on the device, see
+      onika::parallel::block_parallel_for_gpu_exec) and mirrored particle arrays, returns a device memory image of
+      the cells table whose per cell pointers are device addresses : the kernel then never touches host memory.
+      Otherwise returns the host table, as cells(). write tells if the kernel modifies particle data.
+      The image is rebuilt only when host code has modified the cells since the last call.
+    */
+    inline CellParticles* device_cells(bool write) const
+    {
+      using onika::memory::DeviceMirror;
+      if( m_cell_allocator == nullptr || ! m_cell_allocator->device_mirrored() ) return nullptr;
+      static std::mutex s_image_mutex;
+      std::lock_guard<std::mutex> lock( s_image_mutex );
+      if( ! DeviceMirror::device_acquire( write ) ) return nullptr;
+      const size_t n_cells = m_cells.size();
+      const size_t bytes = n_cells * sizeof(CellParticles);
+      if( bytes == 0 ) return nullptr;
+      const uint64_t gen = DeviceMirror::generation();
+      const bool current = m_device_cells.is_current( gen , m_cells.data() , bytes );
+      if( ! current || DeviceMirror::check_enabled() )
+      {
+        const auto ranges = DeviceMirror::ranges();
+        void * image_mem = m_device_cells.scratch( bytes );
+        std::memcpy( image_mem , static_cast<const void*>( m_cells.data() ) , bytes );
+        CellParticles * image = reinterpret_cast<CellParticles*>( image_mem );
+#       pragma omp parallel for schedule(static)
+        for(size_t i=0;i<n_cells;i++)
+        {
+          image[i].unsafe_shift_storage( DeviceMirror::delta( ranges , image[i].storage_ptr() ) );
+        }
+        if( ! current )
+        {
+          m_device_cells.upload_scratch( gen , m_cells.data() , bytes );
+        }
+        else if( ! m_device_cells.matches( image_mem , bytes ) )
+        {
+          // debug check : host code has changed the cells table without declaring it (see cells())
+          std::cerr << "Grid::device_cells : device image of the cells table is stale" << std::endl;
+          std::abort();
+        }
+      }
+      return reinterpret_cast<CellParticles*>( m_device_cells.device_ptr() );
+    }
+
+    inline CellParticles* kernel_cells(bool gpu, bool write = true)
+    {
+      if( gpu ) { auto * dc = device_cells( write ); if( dc != nullptr ) return dc; }
+      if( write ) return cells();
+      return const_cast<CellParticles*>( static_cast<const Grid*>(this)->cells() );
+    }
+    inline const CellParticles* kernel_cells(bool gpu) const
+    {
+      if( gpu ) { const auto * dc = device_cells( false ); if( dc != nullptr ) return dc; }
+      return cells();
+    }
+    inline auto kernel_cells_accessor(bool gpu, bool write = true) { return make_cells_accessor( kernel_cells(gpu,write) , onika::cuda::vector_data(m_cell_particle_offset) ); }
+    inline auto kernel_cells_accessor(bool gpu) const { return make_cells_const_accessor( kernel_cells(gpu) , onika::cuda::vector_data(m_cell_particle_offset) ); }
 
     // access cell and particle geometry information
     inline Vec3d particle_position(size_t c, size_t p) const
     {
+      onika::memory::DeviceMirror::host_read();
       auto t = m_cells[c][p]; return Vec3d{ t[field::rx], t[field::ry], t[field::rz] };
     }
 
     [[deprecated]] inline int particle_type(size_t c, size_t p) const
     {
 #     ifdef EXANB_PARTICLE_TYPE_FIELD
+      onika::memory::DeviceMirror::host_read();
       const auto * __restrict__ type_ptr = m_cells[c].field_pointer_or_null( EXANB_PARTICLE_TYPE_FIELD );
       return type_ptr[p];
 #     else
@@ -374,6 +447,8 @@ namespace exanb
 
     inline void clear_particles()
     {
+      onika::memory::DeviceMirror::host_write();
+      m_device_cells.invalidate();
       for(auto& cell : m_cells) { cell.clear( cell_allocator() ); }
       m_cells.clear();
       m_cells.shrink_to_fit();
@@ -465,11 +540,14 @@ namespace exanb
 
     inline ~Grid()
     {
+      onika::memory::DeviceMirror::host_write();
       for(auto& cell : m_cells) { cell.clear( cell_allocator() ); }      
     }
 
     inline Grid& operator = ( const Grid & other )
     {
+      onika::memory::DeviceMirror::host_write();
+      m_device_cells.invalidate();
       for(auto& cell : m_cells) { cell.clear( cell_allocator() ); }
       m_offset = other.m_offset;
       m_dimension = other.m_dimension;
@@ -490,6 +568,9 @@ namespace exanb
     }
     inline Grid& operator = ( Grid && other )
     {
+      onika::memory::DeviceMirror::host_write();
+      m_device_cells.invalidate();
+      other.m_device_cells.invalidate();
       for(auto& cell : m_cells) { cell.clear( cell_allocator() ); }
       m_offset = other.m_offset;
       m_dimension = other.m_dimension;
@@ -684,9 +765,21 @@ namespace exanb
     onika::memory::CudaMMVector< uint64_t > m_ghost_particle; // size = number of particles / 64 (rounded to upper 64 multiple)
     uint64_t const * __restrict__ m_ghost_particle_ptr = nullptr;
       
+    // makes the host side of mirrored particle arrays valid before the cells are copied by the default copy constructor
+    struct HostReadOnCopy
+    {
+      HostReadOnCopy() = default;
+      inline HostReadOnCopy(const HostReadOnCopy&) { onika::memory::DeviceMirror::host_read(); }
+      inline HostReadOnCopy& operator = (const HostReadOnCopy&) { onika::memory::DeviceMirror::host_read(); return *this; }
+    };
+    [[no_unique_address]] HostReadOnCopy m_host_read_on_copy;
+
     // storage of particles split into cubic cells.
     onika::memory::CudaMMVector< CellParticles > m_cells;
     std::shared_ptr<CellParticlesAllocator> m_cell_allocator;
+
+    // device memory image of m_cells with device addresses of the particle arrays, see device_cells()
+    mutable onika::memory::DeviceBuffer m_device_cells;
 
     // optional arrays, stored as "flat" arrays, dynamically allocated
     // these are scratch storage, they're content are lost every time rebuild_particle_offsets is called

@@ -22,6 +22,7 @@ under the License.
 #include <mpi.h>
 
 #include <onika/cuda/stl_adaptors.h>
+#include <onika/cuda/cuda_context.h>
 #include <onika/math/basic_types_stream.h>
 #include <onika/mpi/data_types.h>
 #include <onika/parallel/block_parallel_for.h>
@@ -61,7 +62,7 @@ namespace exanb
   gpu_packing allows pack/unpack operations to execute on the GPU
   batch_partners packs (resp. unpacks) messages of all partners with a single parallel operation, instead of one per partner
   */
-  template <class LDBGT, class GridT, class UpdateGhostsScratchT, class PECFuncT, class PEQFuncT, class FieldAccTupleT, bool CreateParticles = false> static inline void grid_update_ghosts(LDBGT &ldbg, MPI_Comm comm, GhostCommunicationScheme &comm_scheme, GridT *gridp, const Domain &domain, GridCellValues *grid_cell_values, UpdateGhostsScratchT &ghost_comm_buffers, const PECFuncT &parallel_execution_context, const PEQFuncT &parallel_execution_queue, const FieldAccTupleT &update_fields, const UpdateGhostConfig &config, std::integral_constant<bool, CreateParticles> create_cell_particles = {})
+  template <class LDBGT, class GridT, class UpdateGhostsScratchT, class PECFuncT, class PEQFuncT, class FieldAccTupleT, bool CreateParticles = false> static inline void grid_update_ghosts(LDBGT &ldbg, MPI_Comm comm, GhostCommunicationScheme &comm_scheme, GridT *gridp, const Domain &domain, GridCellValues *grid_cell_values, UpdateGhostsScratchT &ghost_comm_buffers, const PECFuncT &parallel_execution_context, const PEQFuncT &parallel_execution_queue, const FieldAccTupleT &update_fields, const UpdateGhostConfig &config, std::integral_constant<bool, CreateParticles> create_cell_particles = {}, bool operator_gpu_enabled = true)
   {
     auto [alloc_on_device, comm_tag, gpu_buffer_pack, async_buffer_pack, staging_buffer, serialize_pack_send, wait_all, batch_partners] = config;
 
@@ -113,7 +114,10 @@ namespace exanb
     }
     ldbg << "grid_update_ghosts : n_cells=" << n_cells << ", ghost_layers=" << ghost_layers << ", grid_dims=" << grid_dims << ", grid_domain_offset=" << grid_domain_offset << ", grid_start_position=" << grid_start_position << ", cell_size=" << cell_size << ", sizeof_ParticleTuple=" << sizeof_ParticleTuple << ", gpu_buffer_pack=" << gpu_buffer_pack << ", has_opt_field=" << has_opt_field << ", has_field_span=" << has_field_span << std::endl;
 
-    auto *const cells = (gridp != nullptr) ? gridp->cells() : nullptr;
+    // the host cells table is only needed to resize the cells that receive new particles
+    decltype(gridp->cells()) cells = nullptr;
+    if (gridp != nullptr && create_cell_particles)
+      cells = gridp->cells();
     const auto & cell_allocator = (gridp != nullptr) ? gridp->cell_allocator() : default_cell_allocator;
     const GhostBoundaryModifier ghost_boundary = {domain.origin(), domain.extent()};
 
@@ -140,7 +144,13 @@ namespace exanb
 
     CellsAccessorT cells_accessor = {nullptr, nullptr};
     if (gridp != nullptr)
-      cells_accessor = gridp->cells_accessor();
+    {
+      // pack and unpack kernels running on the device get device memory addresses of the particle arrays, when
+      // available. Not when particles are created : cells are then resized by host code during the update.
+      const bool gpu_cells = gpu_buffer_pack && operator_gpu_enabled && !create_cell_particles
+                          && onika::cuda::CudaContext::default_cuda_ctx() != nullptr && onika::cuda::CudaContext::default_cuda_ctx()->has_devices();
+      cells_accessor = gridp->kernel_cells_accessor(gpu_cells);
+    }
 
     // batch tables live where functors execute. packing on GPU without device side buffers is not supported in batch mode
     if (gpu_buffer_pack && alloc_on_device == nullptr)

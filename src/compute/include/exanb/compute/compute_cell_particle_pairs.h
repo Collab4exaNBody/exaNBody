@@ -165,8 +165,11 @@ namespace exanb
         
     auto cellprof = grid.cell_profiler();
     CellsAccessorT cells = {};
-    if constexpr ( has_external_or_optional_fields ) cells = grid.cells_accessor();
-    else cells = grid.cells();
+    // kernels running on the device get device memory addresses of the particle arrays, when available
+    using PairFuncT = decltype( make_compute_particle_pair_functor(cells,cellprof,dims,gl,func,rcut2,optional,cpbuf_factory,cpfields,posfields) );
+    const bool gpu_exec = onika::parallel::block_parallel_for_gpu_exec<PairFuncT>( exec_ctx , bpfor_opts );
+    if constexpr ( has_external_or_optional_fields ) cells = grid.kernel_cells_accessor( gpu_exec );
+    else cells = grid.kernel_cells( gpu_exec );
 
     assert( optional.nbh.m_chunk_size == 1 );
     return block_parallel_for( parallel_range, make_compute_particle_pair_functor(cells,cellprof,dims,gl,func,rcut2,optional,cpbuf_factory,cpfields,posfields) , exec_ctx , bpfor_opts );
