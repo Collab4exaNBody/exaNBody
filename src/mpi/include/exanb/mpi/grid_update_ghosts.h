@@ -20,6 +20,10 @@ under the License.
 #pragma once
 
 #include <mpi.h>
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <sstream>
 
 #include <onika/cuda/stl_adaptors.h>
 #include <onika/cuda/cuda_context.h>
@@ -43,6 +47,47 @@ under the License.
 
 namespace exanb
 {
+
+  /*
+  Diagnostic, off by default : EXANB_GHOST_UPDATE_TIMERS=<n> prints, every n calls of each instantiation of
+  grid_update_ghosts (one per set of updated fields and direction), the mean host wall time in ms of its sections :
+  setup (buffers and functors), pack (kernel, copy to the staging buffer and wait), send (MPI_Irecv and MPI_Isend),
+  recv (wait for the messages), unpack (copy from the staging buffer, kernel and wait).
+  */
+  struct GhostUpdateTimers
+  {
+    static inline long period()
+    {
+      static const long n = []() -> long { const char* e = std::getenv("EXANB_GHOST_UPDATE_TIMERS"); return ( e != nullptr ) ? std::atol(e) : 0; }();
+      return n;
+    }
+    double m_t[5] = {0.,0.,0.,0.,0.};
+    long m_calls = 0;
+    std::chrono::steady_clock::time_point m_last;
+    inline void start() { if( period() > 0 ) m_last = std::chrono::steady_clock::now(); }
+    inline void tick(int i)
+    {
+      if( period() > 0 )
+      {
+        const auto now = std::chrono::steady_clock::now();
+        m_t[i] += std::chrono::duration<double,std::milli>( now - m_last ).count();
+        m_last = now;
+      }
+    }
+    inline void end(int rank, size_t particle_bytes, size_t send_bytes, size_t recv_bytes, bool to_ghost)
+    {
+      if( period() > 0 && ( ++m_calls ) == period() )
+      {
+        std::ostringstream oss;
+        oss << "GHOSTSTAGE rank " << rank << ( to_ghost ? " to_ghost" : " from_ghost" ) << " bytes/particle " << particle_bytes << " send_buf " << send_bytes << " recv_buf " << recv_bytes
+            << " ms per call over " << m_calls << " calls: setup " << m_t[0]/m_calls << " pack " << m_t[1]/m_calls << " send " << m_t[2]/m_calls
+            << " recv " << m_t[3]/m_calls << " unpack " << m_t[4]/m_calls << " total " << (m_t[0]+m_t[1]+m_t[2]+m_t[3]+m_t[4])/m_calls << "\n";
+        std::cout << oss.str() << std::flush;
+        m_calls = 0;
+        for(auto & x : m_t) x = 0.;
+      }
+    }
+  };
 
   /*
   This function updates some or all of the particle fields in ghost particles (i.e particles in surrounding ghost cells)
@@ -156,12 +201,17 @@ namespace exanb
     if (gpu_buffer_pack && alloc_on_device == nullptr)
       batch_partners = false;
 
+    static GhostUpdateTimers s_timers; // one per instantiation
+    s_timers.start();
+
     // ***************** send/receive buffers resize ******************
     ghost_comm_buffers.update_from_comm_scheme(rank, comm_scheme, ghost_comm_buffers, cells_accessor, cell_scalars, cell_scalar_components, update_fields, ghost_boundary, alloc_on_device, staging_buffer, async_buffer_pack, batch_partners, gpu_buffer_pack);
     ghost_comm_buffers.reactivate_requests();
 
     // ***************** resize cells if needed ******************
     ghost_comm_buffers.resize_received_cells(cells, cell_allocator, create_cell_particles);
+
+    s_timers.tick(0);
 
     // ***************** send bufer packing start ******************
     // uint8_t* send_buf_ptr = ghost_comm_buffers.mpi_send_buffer();
@@ -180,6 +230,7 @@ namespace exanb
     const bool wait_pack_end = serialize_pack_send || batch_partners;
     if (wait_pack_end)
       parallel_execution_queue().wait();
+    s_timers.tick(1);
     while (active_sends < active_send_packs)
     {
       active_sends += ghost_comm_buffers.start_ready_mpi_sends(parallel_execution_queue, comm, comm_tag, rank, wait_pack_end);
@@ -189,6 +240,8 @@ namespace exanb
     assert(ghost_comm_buffers.number_of_requests() == request_count);
     assert(ghost_comm_buffers.number_of_requests() == (active_sends + active_recvs));
     ldbg << "UpdateGhosts : total active requests = " << ghost_comm_buffers.number_of_requests() << std::endl;
+
+    s_timers.tick(2);
 
     // manage loopback communication : decode packet directly from sendbuffer without actually receiving it
     size_t ghost_cells_self = 0;
@@ -204,6 +257,7 @@ namespace exanb
     }
 
     const size_t ghost_cells_recv = ghost_comm_buffers.wait_mpi_messages(parallel_execution_queue, parallel_execution_context, rank, wait_all, gpu_buffer_pack);
+    s_timers.tick(3);
 
     if (batch_partners)
     {
@@ -218,6 +272,9 @@ namespace exanb
         parallel_execution_queue().wait(ghost_comm_buffers.unpack_functor_lane[p]);
       }
     }
+
+    s_timers.tick(4);
+    s_timers.end(rank, sizeof_ParticleTuple, ghost_comm_buffers.sendbuf_total_size(), ghost_comm_buffers.recvbuf_total_size(), std::remove_reference_t<decltype(ghost_comm_buffers)>::PackGhostFunctor::UpdateDirectionToGhost);
 
     if (create_cell_particles)
     {
