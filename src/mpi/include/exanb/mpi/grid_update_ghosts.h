@@ -111,6 +111,22 @@ namespace exanb
   {
     auto [alloc_on_device, comm_tag, gpu_buffer_pack, async_buffer_pack, staging_buffer, serialize_pack_send, wait_all, batch_partners] = config;
 
+    // The message buffers must live where the pack and unpack kernels run. Operators may get their configuration directly from the
+    // input file, without going through the operator update_ghost_config : the device is then not set yet, and kernels running on the
+    // GPU would write to host memory (memory fault without unified memory). An operator that does not use the GPU packs on the CPU.
+    auto * const cuda_ctx = onika::cuda::CudaContext::default_cuda_ctx();
+    if (!operator_gpu_enabled || cuda_ctx == nullptr || !cuda_ctx->has_devices() || !onika::cuda::CudaContext::global_gpu_enable())
+      gpu_buffer_pack = false;
+    if (!gpu_buffer_pack)
+    {
+      alloc_on_device = nullptr;
+      staging_buffer = false;
+    }
+    else if (alloc_on_device == nullptr)
+    {
+      alloc_on_device = &(cuda_ctx->m_devices[0]);
+    }
+
     const bool has_opt_field = field_tuple_contains_optional_field(update_fields);
     const bool has_field_span = field_tuple_contains_field_span(update_fields);
     using GridCellValueType = typename GridCellValues::GridCellValueType;
