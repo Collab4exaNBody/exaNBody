@@ -60,6 +60,7 @@ namespace exanb
              << "staging_buffer      = "<<std::boolalpha << update_ghost_config->staging_buffer<< std::endl
              << "serialize_pack_send = "<<std::boolalpha << update_ghost_config->serialize_pack_send<< std::endl
              << "wait_all            = "<<std::boolalpha << update_ghost_config->wait_all<< std::endl
+             << "batch_partners      = "<<std::boolalpha << update_ghost_config->batch_partners<< std::endl
              << "alloc_on_device     = "<< (void*) update_ghost_config->alloc_on_device << std::endl
              << "================================================="<< std::endl << std::endl;
       }
@@ -91,6 +92,7 @@ update_ghosts_config:
   staging_buffer: false
   serialize_pack_send: true
   wait_all: false
+  batch_partners: true
   device_side_buffer: true
   
 )EOF";

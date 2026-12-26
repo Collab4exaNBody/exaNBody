@@ -143,7 +143,7 @@ namespace exanb
         GridCellValues * grid_cell_values_ptr = UpdateGridCellValues ? grid_cell_values.get_pointer() : nullptr;
         grid_update_ghosts( ldbg, *mpi, *ghost_comm_scheme, grid.get_pointer(), *domain, grid_cell_values_ptr,
                             * ghost_scratch, pecfunc,peqfunc, update_fields,
-                            upd_config, std::integral_constant<bool,CreateParticles>{} );
+                            upd_config, std::integral_constant<bool,CreateParticles>{} , this->gpu_enabled() );
       };
 
       // build-up list of field accessors to use for ghost update

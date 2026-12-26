@@ -19,10 +19,15 @@ under the License.
 
 #pragma once
 
+#include <algorithm>
+#include <utility>
+
 #include <onika/cuda/cuda.h>
 #include <onika/soatl/field_tuple.h>
 #include <onika/memory/allocator.h>
 #include <vector>
+#include <cstdlib>
+#include <cstring>
 #include <onika/parallel/block_parallel_for.h>
 #include <exanb/mpi/ghosts_comm_scheme.h>
 #include <exanb/core/grid_particle_field_accessor.h>
@@ -58,6 +63,55 @@ namespace exanb
       }
     };
 
+    /*
+    Host side staging buffer for MPI messages. When packing/unpacking runs on a GPU, the buffer is page-locked
+    (ONIKA_CU_MALLOC_HOST) : device <-> host copies to/from pageable memory are executed synchronously inside
+    the memcpy call, one partner after the other, while copies to/from page-locked memory are really asynchronous
+    and overlap across execution lanes.
+    */
+    struct UpdateGhostStagingBuffer
+    {
+      uint8_t * m_ptr = nullptr;
+      size_t m_size = 0;
+      bool m_page_locked = false;
+
+      UpdateGhostStagingBuffer() = default;
+      UpdateGhostStagingBuffer(const UpdateGhostStagingBuffer&) = delete;
+      UpdateGhostStagingBuffer& operator = (const UpdateGhostStagingBuffer&) = delete;
+      inline ~UpdateGhostStagingBuffer() { clear(); }
+
+      inline uint8_t* data() { return m_ptr; }
+      inline size_t size() const { return m_size; }
+      inline bool empty() const { return m_size == 0; }
+
+      inline void clear()
+      {
+        if( m_ptr != nullptr )
+        {
+          if( m_page_locked ) { ONIKA_CU_CHECK_ERRORS( ONIKA_CU_FREE_HOST( m_ptr ) ); }
+          else { std::free( m_ptr ); }
+        }
+        m_ptr = nullptr;
+        m_size = 0;
+        m_page_locked = false;
+      }
+
+      inline void resize(size_t sz, bool page_locked)
+      {
+        if( sz == m_size && page_locked == m_page_locked ) return;
+        clear();
+        if( sz > 0 )
+        {
+          if( page_locked ) { ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MALLOC_HOST( & m_ptr , sz ) ); }
+          else { m_ptr = (uint8_t*) std::malloc( sz ); }
+          if( m_ptr == nullptr ) { fatal_error() << "cannot allocate ghost update staging buffer ("<<sz<<" bytes)"<<std::endl; }
+          std::memset( m_ptr , 0 , sz );
+          m_size = sz;
+          m_page_locked = page_locked;
+        }
+      }
+    };
+
     struct UpdateGhostMpiBuffer
     {
       static constexpr size_t MPI_BUFFER_ALIGN = 4096;
@@ -66,7 +120,7 @@ namespace exanb
       static constexpr size_t MPI_BUFFER_ALIGN_MASK = ~ MPI_BUFFER_ALIGN_PAD;
 
       onika::cuda::CudaDeviceStorage<uint8_t> m_device_buffer;
-      std::vector<uint8_t> m_host_buffer;
+      UpdateGhostStagingBuffer m_host_buffer;
       onika::cuda::CudaDevice * m_cuda_device = nullptr;
 
       static inline constexpr std::ptrdiff_t aligned_ptr_diff(std::ptrdiff_t p)
@@ -108,7 +162,6 @@ namespace exanb
       {
         m_device_buffer.reset();
         m_host_buffer.clear();
-        m_host_buffer.shrink_to_fit();
       }
 
       inline void resize(size_t req_sz, bool mpi_staging = false )
@@ -123,20 +176,184 @@ namespace exanb
               m_device_buffer = onika::cuda::CudaDeviceStorage<uint8_t>::New( *m_cuda_device , alloc_size );
             }
           }
-          m_host_buffer.clear();
           if( m_cuda_device == nullptr || mpi_staging )
           {
-            m_host_buffer.resize( alloc_size );
+            m_host_buffer.resize( alloc_size , m_cuda_device != nullptr );
           }
           else
           {
-            m_host_buffer.shrink_to_fit();
+            m_host_buffer.clear();
           }
         }
         else
         {
           clear();
         }
+      }
+    };
+
+    /*
+    Single launch (batch) execution of the pack or unpack functors of all partners.
+    Instead of one parallel operation per partner (one kernel launch, one device <-> host copy and one stream
+    synchronization each), a single parallel operation processes a list of (partner,cell) entries and calls the
+    functor of the corresponding partner for each of them. Message buffers of all partners are contiguous, thus
+    a single device <-> host copy is needed.
+    Entries may be grouped : entries of the same group are processed one after the other by the same GPU block
+    (or CPU thread). This is used when unpacking updates from ghosts, where several partners (or several periodic
+    images) may contribute to the same particles of the same cell and the merge must not execute concurrently.
+    */
+    struct GhostBatchEntry
+    {
+      uint32_t m_partner = 0;
+      uint32_t m_cell = 0;
+    };
+
+    struct GhostBatchCopy
+    {
+      uint8_t * m_dst = nullptr;
+      const uint8_t * m_src = nullptr;
+      size_t m_size = 0;
+    };
+
+    template<class FuncT>
+    struct GhostPartnerBatchFunctor
+    {
+      // device side data
+      const FuncT * m_functors = nullptr;              // one functor per partner
+      const GhostBatchEntry * m_entries = nullptr;     // (partner,cell) work list
+      const uint32_t * m_group_start = nullptr;        // optional, start of each entry group (number of groups + 1 elements)
+
+      // host side data, describes copies to schedule before (prolog) or after (epilog) execution
+      GhostBatchCopy m_table_upload = {};              // functors and entries tables, when executing on a GPU
+      GhostBatchCopy m_staging_copy[2] = {};           // message buffer <-> MPI staging buffer
+      bool m_staging_copy_before = false;              // true for unpack (staging -> buffer), false for pack
+
+      inline void operator () ( onika::parallel::block_parallel_for_gpu_prolog_t , onika::parallel::ParallelExecutionStream* stream ) const
+      {
+        if( m_table_upload.m_size > 0 )
+        {
+          ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( m_table_upload.m_dst , m_table_upload.m_src , m_table_upload.m_size , stream->m_cu_stream ) );
+        }
+        if( m_staging_copy_before )
+        {
+          for(const auto & c : m_staging_copy) if( c.m_size > 0 )
+          {
+            ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( c.m_dst , c.m_src , c.m_size , stream->m_cu_stream ) );
+          }
+        }
+      }
+
+      inline void operator () ( onika::parallel::block_parallel_for_cpu_prolog_t ) const
+      {
+        if( m_staging_copy_before )
+        {
+          for(const auto & c : m_staging_copy) if( c.m_size > 0 ) { std::memcpy( c.m_dst , c.m_src , c.m_size ); }
+        }
+      }
+
+      inline void operator () ( onika::parallel::block_parallel_for_gpu_epilog_t , onika::parallel::ParallelExecutionStream* stream ) const
+      {
+        if( ! m_staging_copy_before )
+        {
+          for(const auto & c : m_staging_copy) if( c.m_size > 0 )
+          {
+            ONIKA_CU_CHECK_ERRORS( ONIKA_CU_MEMCPY( c.m_dst , c.m_src , c.m_size , stream->m_cu_stream ) );
+          }
+        }
+      }
+
+      inline void operator () ( onika::parallel::block_parallel_for_cpu_epilog_t ) const
+      {
+        if( ! m_staging_copy_before )
+        {
+          for(const auto & c : m_staging_copy) if( c.m_size > 0 ) { std::memcpy( c.m_dst , c.m_src , c.m_size ); }
+        }
+      }
+
+      ONIKA_HOST_DEVICE_FUNC
+      inline void operator () ( uint64_t i ) const
+      {
+        if( m_group_start == nullptr )
+        {
+          const GhostBatchEntry e = m_entries[i];
+          m_functors[e.m_partner]( uint64_t(e.m_cell) );
+        }
+        else
+        {
+          const uint32_t gstart = m_group_start[i];
+          const uint32_t gend = m_group_start[i+1];
+          for(uint32_t k=gstart;k<gend;k++)
+          {
+            // all threads of the block must be done with the previous entry before the next one starts
+            if( k > gstart ) { ONIKA_CU_BLOCK_SYNC(); }
+            const GhostBatchEntry e = m_entries[k];
+            m_functors[e.m_partner]( uint64_t(e.m_cell) );
+          }
+        }
+      }
+    };
+
+    // host side storage of the tables used by GhostPartnerBatchFunctor, and their device side copy
+    template<class FuncT>
+    struct GhostPartnerBatchTables
+    {
+      static constexpr size_t TABLE_ALIGN = 64;
+      static_assert( ( TABLE_ALIGN % alignof(FuncT) ) == 0 );
+      static inline constexpr size_t aligned_size(size_t n) { return ( n + TABLE_ALIGN - 1 ) & ~ ( TABLE_ALIGN - 1 ); }
+
+      std::vector<GhostBatchEntry> m_entries;
+      std::vector<uint32_t> m_group_start;  // empty if entries are not grouped
+      std::vector<uint8_t> m_image;         // device table content, as it should be
+      std::vector<uint8_t> m_uploaded;      // device table content, as last uploaded
+      onika::cuda::CudaDeviceStorage<uint8_t> m_device_table;
+      size_t m_device_table_size = 0;
+
+      inline size_t number_of_items() const { return m_group_start.empty() ? m_entries.size() : ( m_group_start.size() - 1 ); }
+
+      inline void clear()
+      {
+        m_entries.clear();
+        m_group_start.clear();
+        m_image.clear();
+        m_uploaded.clear();
+        m_device_table.reset();
+        m_device_table_size = 0;
+      }
+
+      // points functor to the tables. device side copy is refreshed only if content has changed
+      inline void bind( GhostPartnerBatchFunctor<FuncT>& func , const std::vector<FuncT>& functors , onika::cuda::CudaDevice * device )
+      {
+        func.m_table_upload = GhostBatchCopy{};
+        if( device == nullptr )
+        {
+          func.m_functors = functors.data();
+          func.m_entries = m_entries.data();
+          func.m_group_start = m_group_start.empty() ? nullptr : m_group_start.data();
+          return;
+        }
+        const size_t functors_bytes = aligned_size( functors.size() * sizeof(FuncT) );
+        const size_t entries_bytes = aligned_size( m_entries.size() * sizeof(GhostBatchEntry) );
+        const size_t groups_bytes = aligned_size( m_group_start.size() * sizeof(uint32_t) );
+        const size_t total_bytes = functors_bytes + entries_bytes + groups_bytes;
+        if( m_image.size() != total_bytes ) { m_image.assign( total_bytes , 0 ); }
+        if( ! functors.empty() ) std::memcpy( m_image.data() , (const void*) functors.data() , functors.size() * sizeof(FuncT) );
+        if( ! m_entries.empty() ) std::memcpy( m_image.data() + functors_bytes , m_entries.data() , m_entries.size() * sizeof(GhostBatchEntry) );
+        if( ! m_group_start.empty() ) std::memcpy( m_image.data() + functors_bytes + entries_bytes , m_group_start.data() , m_group_start.size() * sizeof(uint32_t) );
+        if( total_bytes > m_device_table_size )
+        {
+          m_device_table = onika::cuda::CudaDeviceStorage<uint8_t>::New( *device , total_bytes );
+          m_device_table_size = total_bytes;
+          m_uploaded.clear();
+        }
+        uint8_t * const dev = m_device_table.get();
+        if( total_bytes > 0 && m_image != m_uploaded )
+        {
+          m_uploaded = m_image;
+          func.m_table_upload = GhostBatchCopy{ dev , m_uploaded.data() , total_bytes };
+        }
+        func.m_functors = (const FuncT*) dev;
+        func.m_entries = (const GhostBatchEntry*) ( dev + functors_bytes );
+        func.m_group_start = m_group_start.empty() ? nullptr : (const uint32_t*) ( dev + functors_bytes + entries_bytes );
       }
     };
 
@@ -185,6 +402,13 @@ namespace exanb
       std::vector<int> unpack_functor_lane;
       std::vector<bool> message_sent;
 
+      // single launch (batch) execution of all partners' pack and unpack functors
+      bool m_batch_partners = false;
+      GhostPartnerBatchTables<PackGhostFunctor> m_pack_batch_tables;
+      GhostPartnerBatchTables<UnpackGhostFunctor> m_unpack_batch_tables;
+      GhostPartnerBatchFunctor<PackGhostFunctor> m_pack_batch_functor;
+      GhostPartnerBatchFunctor<UnpackGhostFunctor> m_unpack_batch_functor;
+
       int active_requests = 0;
       int total_requests = 0;
       int m_num_procs = 0;
@@ -222,7 +446,9 @@ namespace exanb
         , const GhostBoundaryModifier& ghost_boundary
         , onika::cuda::CudaDevice * alloc_on_device
         , bool staging_buffer
-        , bool concurrent_buffer_pack )
+        , bool concurrent_buffer_pack
+        , bool batch_partners = false
+        , bool batch_on_device = true )
       {
         constexpr size_t sizeof_CellParticlesUpdateData = sizeof(GhostCellParticlesUpdateData);
         const size_t sizeof_ParticleTuple = onika::soatl::field_id_tuple_size_bytes( update_fields );
@@ -329,6 +555,110 @@ namespace exanb
             unpack_functors[p].update_parameters( rank, p, comm_scheme, ghost_comm_buffers, cells_accessor, cell_scalars, cell_scalar_components, update_fields, ghost_boundary, staging_buffer );
           }
         }
+
+        if( batch_partners )
+        {
+          if( rebuild_functors || ! m_batch_partners ) { build_batch_entries( rank , comm_scheme ); }
+          m_batch_partners = true;
+          onika::cuda::CudaDevice * const table_device = batch_on_device ? alloc_on_device : nullptr;
+          m_pack_batch_tables.bind( m_pack_batch_functor , pack_functors , table_device );
+          m_unpack_batch_tables.bind( m_unpack_batch_functor , unpack_functors , table_device );
+          set_batch_staging_copies( rank );
+        }
+        else if( m_batch_partners )
+        {
+          m_batch_partners = false;
+          m_pack_batch_tables.clear();
+          m_unpack_batch_tables.clear();
+        }
+      }
+
+      inline bool batch_partners() const { return m_batch_partners; }
+
+      // build work lists for single launch execution of all partners' functors
+      inline void build_batch_entries( int rank , const GhostCommunicationScheme& comm_scheme )
+      {
+        static constexpr bool FWD = PackGhostFunctor::UpdateDirectionToGhost;
+        const int nprocs = num_procs();
+
+        auto & pack_entries = m_pack_batch_tables.m_entries;
+        pack_entries.clear();
+        m_pack_batch_tables.m_group_start.clear();
+        for(int p=0;p<nprocs;p++)
+        {
+          if( pack_functors[p].ready_for_execution() )
+          {
+            const size_t n = pack_functors[p].cell_count();
+            for(size_t i=0;i<n;i++) pack_entries.push_back( GhostBatchEntry{ uint32_t(p) , uint32_t(i) } );
+          }
+        }
+
+        auto & unpack_entries = m_unpack_batch_tables.m_entries;
+        auto & unpack_groups = m_unpack_batch_tables.m_group_start;
+        unpack_entries.clear();
+        unpack_groups.clear();
+        for(int p=0;p<nprocs;p++)
+        {
+          if( unpack_functors[p].ready_for_execution() )
+          {
+            const size_t n = unpack_functors[p].cell_count();
+            for(size_t i=0;i<n;i++) unpack_entries.push_back( GhostBatchEntry{ uint32_t(p) , uint32_t(i) } );
+          }
+        }
+
+        if( ! FWD )
+        {
+          // updates from ghosts are merged into owned cells, and a cell may receive contributions from
+          // several partners (or several times from the same one). entries are sorted and grouped by destination cell
+          // so that contributions to a cell are merged one after the other, always in the same order.
+          auto dest_cell = [&comm_scheme]( const GhostBatchEntry& e ) -> size_t { return comm_scheme.m_partner[e.m_partner].m_sends[e.m_cell].m_cell_i; };
+          std::vector< std::pair<size_t,GhostBatchEntry> > keyed;
+          keyed.reserve( unpack_entries.size() );
+          for(const auto & e : unpack_entries) keyed.push_back( { dest_cell(e) , e } );
+          std::stable_sort( keyed.begin() , keyed.end() , []( const auto & a , const auto & b ) -> bool { return a.first < b.first; } );
+          const size_t n = keyed.size();
+          for(size_t k=0;k<n;k++)
+          {
+            unpack_entries[k] = keyed[k].second;
+            if( k == 0 || keyed[k].first != keyed[k-1].first ) unpack_groups.push_back( k );
+          }
+          unpack_groups.push_back( n );
+        }
+      }
+
+      // a single copy between device side message buffer and MPI staging buffer, skipping loopback data if possible
+      inline void set_batch_staging_copies( int rank )
+      {
+        static constexpr bool FWD = PackGhostFunctor::UpdateDirectionToGhost;
+        auto set_copies = [rank,this]( UpdateGhostMpiBuffer& buf , bool is_send_buffer , bool to_staging , GhostBatchCopy * copies )
+        {
+          copies[0] = copies[1] = GhostBatchCopy{};
+          if( buf.m_host_buffer.empty() || buf.m_cuda_device == nullptr || buf.data() == buf.mpi_buffer() ) return;
+          const size_t total = is_send_buffer ? sendbuf_total_size() : recvbuf_total_size();
+          size_t self_start = total , self_end = total;
+          if( rank >= 0 && rank < num_procs() )
+          {
+            const auto & info = is_send_buffer ? send_info(rank) : recv_info(rank);
+            if( info.buffer_size > 0 ) { self_start = info.buffer_offset; self_end = info.buffer_offset + info.buffer_size; }
+          }
+          uint8_t * const dev = buf.data();
+          uint8_t * const stg = buf.mpi_buffer();
+          const size_t range[2][2] = { { 0 , self_start } , { self_end , total } };
+          for(int r=0;r<2;r++)
+          {
+            if( range[r][1] > range[r][0] )
+            {
+              const size_t off = range[r][0];
+              const size_t sz = range[r][1] - range[r][0];
+              copies[r] = to_staging ? GhostBatchCopy{ stg + off , dev + off , sz } : GhostBatchCopy{ dev + off , stg + off , sz };
+            }
+          }
+        };
+        // packed data lies in send buffer for updates to ghosts, in receive buffer for updates from ghosts
+        m_pack_batch_functor.m_staging_copy_before = false;
+        set_copies( FWD ? send_buffer : recv_buffer , FWD , true , m_pack_batch_functor.m_staging_copy );
+        m_unpack_batch_functor.m_staging_copy_before = true;
+        set_copies( FWD ? recv_buffer : send_buffer , !FWD , false , m_unpack_batch_functor.m_staging_copy );
       }
 
       // returns the number of mpi sends to perform on packed buffers
@@ -336,6 +666,23 @@ namespace exanb
       {
         const int nprocs = num_procs();
         size_t mpi_send_count = 0;
+        if( m_batch_partners )
+        {
+          for(int p=0;p<nprocs;p++)
+          {
+            if( p != rank && pack_functors[p].ready_for_execution() ) ++ mpi_send_count;
+          }
+          const size_t n = m_pack_batch_tables.number_of_items();
+          if( n > 0 )
+          {
+            onika::parallel::BlockParallelForOptions par_for_opts = {};
+            par_for_opts.enable_gpu = allow_gpu_exec ;
+            peq_func() << onika::parallel::set_lane(onika::parallel::DEFAULT_EXECUTION_LANE)
+                       << onika::parallel::block_parallel_for( n, m_pack_batch_functor, pec_func("send_pack") , par_for_opts )
+                       << onika::parallel::flush;
+          }
+          return mpi_send_count;
+        }
         for(int p=0;p<nprocs;p++)
         {
           if( pack_functors[p].ready_for_execution() )
@@ -353,8 +700,24 @@ namespace exanb
         return mpi_send_count;
       }
 
+      // single launch unpack of all received (and loopback) buffers. all messages must have been received
+      inline void start_unpack_batch( const auto & peq_func, const auto & pec_func, bool allow_gpu_exec )
+      {
+        assert( m_batch_partners );
+        const size_t n = m_unpack_batch_tables.number_of_items();
+        if( n > 0 )
+        {
+          onika::parallel::BlockParallelForOptions par_for_opts = {};
+          par_for_opts.enable_gpu = allow_gpu_exec ;
+          peq_func() << onika::parallel::set_lane(onika::parallel::DEFAULT_EXECUTION_LANE)
+                     << onika::parallel::block_parallel_for( n, m_unpack_batch_functor, pec_func("recv_unpack") , par_for_opts )
+                     << onika::parallel::flush;
+        }
+      }
+
       inline void start_unpack_functor( const auto & peq_func, const auto & pec_func, int p, bool allow_gpu_exec )
       {
+        if( m_batch_partners ) return; // unpacked later on, all partners at once, see start_unpack_batch
         if( unpack_functors[p].ready_for_execution() )
         {
           const size_t cells_to_recv = unpack_functors[p].cell_count();
@@ -596,4 +959,16 @@ namespace exanb
 
   } // template utilities used only inside UpdateGhostsNode
 
+}
+
+namespace onika
+{
+  namespace parallel
+  {
+    template<class FuncT>
+    struct BlockParallelForFunctorTraits< exanb::UpdateGhostsUtils::GhostPartnerBatchFunctor<FuncT> >
+    {
+      static inline constexpr bool CudaCompatible = BlockParallelForFunctorTraits<FuncT>::CudaCompatible;
+    };
+  }
 }
