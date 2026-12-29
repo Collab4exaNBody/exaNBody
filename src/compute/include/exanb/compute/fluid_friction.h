@@ -50,13 +50,12 @@ namespace exanb
   };
 
 
-  template<class CellsT, class FrictionFuncT = DefaultFrictionFunctor >
+  template<class FrictionFuncT = DefaultFrictionFunctor >
   struct ParticleFluidFrictionFunctor
   {
     const IJK m_dims = {0,0,0};
     const Vec3d m_origin = {0.,0.,0.};
     const double m_cell_size = 0.0;
-    const CellsT * m_cells = nullptr;
     
     const double * __restrict__ cell_value_ptr = nullptr;
     const size_t cell_value_stride = 0;
@@ -107,7 +106,7 @@ namespace exanb
     }
   };
 
-  template<class GridT,class FuncT> struct ComputeCellParticlesTraits< ParticleFluidFrictionFunctor<GridT,FuncT> >
+  template<class FuncT> struct ComputeCellParticlesTraits< ParticleFluidFrictionFunctor<FuncT> >
   {
     static inline constexpr bool RequiresBlockSynchronousCall = false;
     static inline constexpr bool CudaCompatible = true;
@@ -142,9 +141,8 @@ namespace exanb
       }
       const auto field_data = grid_cell_values->field_data(*field_name);
 
-      const auto * cells = grid->cells();
-      using CellsT = std::remove_cv_t< std::remove_reference_t< decltype(cells[0]) > >;
-      ParticleFluidFrictionFunctor< CellsT , FrictionFuncT> func = { grid->dimension(),grid->origin(),grid->cell_size(),grid->cells() , field_data.m_data_ptr , field_data.m_stride , subdiv , *friction_func };
+      // no call to grid->cells() here : it would copy mirrored particle arrays back to the host before the kernel
+      ParticleFluidFrictionFunctor<FrictionFuncT> func = { grid->dimension(),grid->origin(),grid->cell_size() , field_data.m_data_ptr , field_data.m_stride , subdiv , *friction_func };
       
       compute_cell_particles( *grid , false , func , compute_field_set , parallel_execution_context() );                  
     }
