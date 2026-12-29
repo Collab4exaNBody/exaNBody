@@ -144,6 +144,15 @@ namespace exanb
     {
       return ( (i % n) + n) % n ;
     }
+
+    // The periodic shift is rounded: r = -1e-17 becomes exactly the upper bound, and (with a fused multiply-add) r = upper bound
+    // becomes slightly negative. Such a particle is outside of every sub-domain and would be lost at the next migration:
+    // put it on the lower bound, which is the same point.
+    static inline void wrap_rounding( double& r, ssize_t& loc, double lower, double upper )
+    {
+      if( r >= upper ) { r = lower; loc = 0; }
+      else if( r < lower ) { r = lower; loc = 0; }
+    }
   }
   
   inline IJK periodic_location( IJK dims, IJK loc )
@@ -168,6 +177,10 @@ namespace exanb
       ssize_t old_i = loc.i;
       loc.i = pmod( loc.i , domain.grid_dimension().i );
       r.x += (loc.i - old_i) * domain.cell_size();      
+    }
+    if( domain.periodic_boundary_x() )
+    {
+      details::wrap_rounding( r.x , loc.i , domain.origin().x , domain.extent().x );
       assert( r.x >= domain.origin().x && r.x < domain.extent().x );
     }
 
@@ -176,6 +189,10 @@ namespace exanb
       ssize_t old_j = loc.j;
       loc.j = pmod( loc.j , domain.grid_dimension().j );
       r.y += (loc.j - old_j) * domain.cell_size();
+    }
+    if( domain.periodic_boundary_y() )
+    {
+      details::wrap_rounding( r.y , loc.j , domain.origin().y , domain.extent().y );
       assert( r.y >= domain.origin().y && r.y < domain.extent().y );
     }
 
@@ -184,6 +201,10 @@ namespace exanb
       ssize_t old_k = loc.k;
       loc.k = pmod( loc.k , domain.grid_dimension().k );
       r.z += (loc.k - old_k) * domain.cell_size();
+    }
+    if( domain.periodic_boundary_z() )
+    {
+      details::wrap_rounding( r.z , loc.k , domain.origin().z , domain.extent().z );
       assert( r.z >= domain.origin().z && r.z < domain.extent().z );
     }
 

@@ -119,7 +119,9 @@ namespace exanb
           check_mirror_clamping( r.z , domain.origin().z , domain.extent().z , domain.mirror_z_min() , domain.mirror_z_max() , src_loc , p_i , 'Z' );          
           Vec3d ro = r;
           IJK dst_loc = domain_periodic_location( domain , r ) - grid_offset; //grid.locate_cell( r );
-          if( src_loc != dst_loc || min_distance2_between( ro, grid.cell_bounds(dst_loc) ) >= grid.epsilon_cell_size2() )
+          // a particle that is wrapped back to its own cell must also be rewritten, with its corrected position
+          const bool wrapped = ( r.x != ro.x || r.y != ro.y || r.z != ro.z );
+          if( src_loc != dst_loc || wrapped || min_distance2_between( ro, grid.cell_bounds(dst_loc) ) >= grid.epsilon_cell_size2() )
           {
             size_t cell_j = n_cells; 
             ParticleVector* particle_buffer = &otb_particles; // particles moving outside the grid are stored in otb_particles
