@@ -66,8 +66,8 @@ namespace exanb
         {
           region->build_from_expression_string( particle_regions->data() , particle_regions->size() );
         }
+        prcsg = *region;
       }
-      prcsg = *region;
 
       if( value->empty() )
       {
