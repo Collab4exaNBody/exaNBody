@@ -147,11 +147,11 @@ namespace exanb
 
     // The periodic shift is rounded: r = -1e-17 becomes exactly the upper bound, and (with a fused multiply-add) r = upper bound
     // becomes slightly negative. Such a particle is outside of every sub-domain and would be lost at the next migration:
-    // put it on the lower bound, which is the same point.
-    static inline void wrap_rounding( double& r, ssize_t& loc, double lower, double upper )
+    // put it on the lower bound, which is the same point. Only rounding is corrected: a position far outside of the domain
+    // (diverging simulation) is left as it is, otherwise all these particles would pile up in one cell.
+    static inline void wrap_rounding( double& r, ssize_t& loc, double lower, double upper, double tolerance )
     {
-      if( r >= upper ) { r = lower; loc = 0; }
-      else if( r < lower ) { r = lower; loc = 0; }
+      if( ( r >= upper && r - upper <= tolerance ) || ( r < lower && lower - r <= tolerance ) ) { r = lower; loc = 0; }
     }
   }
   
@@ -180,7 +180,7 @@ namespace exanb
     }
     if( domain.periodic_boundary_x() )
     {
-      details::wrap_rounding( r.x , loc.i , domain.origin().x , domain.extent().x );
+      details::wrap_rounding( r.x , loc.i , domain.origin().x , domain.extent().x , 1.e-6 * domain.cell_size() );
       assert( r.x >= domain.origin().x && r.x < domain.extent().x );
     }
 
@@ -192,7 +192,7 @@ namespace exanb
     }
     if( domain.periodic_boundary_y() )
     {
-      details::wrap_rounding( r.y , loc.j , domain.origin().y , domain.extent().y );
+      details::wrap_rounding( r.y , loc.j , domain.origin().y , domain.extent().y , 1.e-6 * domain.cell_size() );
       assert( r.y >= domain.origin().y && r.y < domain.extent().y );
     }
 
@@ -204,7 +204,7 @@ namespace exanb
     }
     if( domain.periodic_boundary_z() )
     {
-      details::wrap_rounding( r.z , loc.k , domain.origin().z , domain.extent().z );
+      details::wrap_rounding( r.z , loc.k , domain.origin().z , domain.extent().z , 1.e-6 * domain.cell_size() );
       assert( r.z >= domain.origin().z && r.z < domain.extent().z );
     }
 
