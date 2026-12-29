@@ -141,8 +141,10 @@ namespace exanb
       }
       const auto field_data = grid_cell_values->field_data(*field_name);
 
+      // position of the first cell of this grid (ghost cells included), not of the domain : cell values are indexed from it
+      const Vec3d grid_corner = grid->cell_position( IJK{0,0,0} );
       // no call to grid->cells() here : it would copy mirrored particle arrays back to the host before the kernel
-      ParticleFluidFrictionFunctor<FrictionFuncT> func = { grid->dimension(),grid->origin(),grid->cell_size() , field_data.m_data_ptr , field_data.m_stride , subdiv , *friction_func };
+      ParticleFluidFrictionFunctor<FrictionFuncT> func = { grid->dimension(),grid_corner,grid->cell_size() , field_data.m_data_ptr , field_data.m_stride , subdiv , *friction_func };
       
       compute_cell_particles( *grid , false , func , compute_field_set , parallel_execution_context() );                  
     }
