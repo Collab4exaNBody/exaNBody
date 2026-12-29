@@ -56,9 +56,9 @@ input_data:
   
 simulation: default_simulation
 
-xxx_simulation_epilog:
+simulation_epilog:
   - check_values:
-      file: check_values.dat
+      file: check_values_deterministic_lj_uniform_noise.dat
       samples: 100
       pos_threshold: 1.e-5
       vel_threshold: 1.e-5
