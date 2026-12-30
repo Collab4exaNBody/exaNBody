@@ -1,4 +1,4 @@
-# 11x11x11 BCC cells in a periodic domain : 2662 particles, 3059 if the upper faces are duplicated by rounding.
+# must give 2662 particles
 configuration:
   physics:
     units:

@@ -59,7 +59,7 @@ namespace exanb
     return true;
   }
 
-  // Rejects sites on the upper periodic face (images of the lower face), and moves onto the lower face those rounded just below it.
+  // the upper periodic face is the image of the lower one
   static inline bool lattice_site_on_periodic_axis( double& r, double lower, double upper, double tolerance )
   {
     if( r >= upper - tolerance ) return false;
@@ -318,7 +318,7 @@ namespace exanb
               //                        && loc.j>=gl && loc.j<(local_grid_dim.j-gl)
               //                        && loc.k>=gl && loc.k<(local_grid_dim.k-gl);
               
-              // the cell alone defines the owner process : also testing grid bounds could lose sites between two processes
+              // no test on grid_bounds : rounding could lose sites between two processes
 	            if( grid.contains(loc) && is_inside( domain.bounds() , grid_pos ) )
               {
                 if( particle_filter(grid_pos,no_id) && live_or_die_void_porosity(lab_pos,void_centers,void_radiuses) )
