@@ -26,6 +26,8 @@ env:
   # searches for ompt_start_tool in libraries loaded after itself, and libonika is loaded before it,
   # so the tool library must be named explicitly. Ignored by GCC's libgomp.
   OMP_TOOL_LIBRARIES: ${{github.workspace}}/onika/install/lib/libonika.so
+  # no RDMA: it fails at MPI_Init on some GitHub runners
+  UCX_TLS: tcp,self,sm
 
 jobs:
   build:
