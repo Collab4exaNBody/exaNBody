@@ -42,7 +42,8 @@ namespace exanb
     using StringList = std::vector<std::string>;
     
     ADD_SLOT( GridT          , grid              , INPUT , REQUIRED );
-    ADD_SLOT( double         , splat_size        , INPUT , REQUIRED );
+    ADD_SLOT( double         , splat_size        , INPUT , REQUIRED , DocString{"Size of the particle shape: cube side (box), half-width (tent), knot spacing (quadratic), standard deviation (gaussian) or radius (sphere)"} );
+    ADD_SLOT( std::string    , splat_kernel      , INPUT , std::string("box") , DocString{"Particle shape: box, tent (cic), quadratic (tsc), gaussian or sphere"} );
     ADD_SLOT( long           , grid_subdiv       , INPUT , 1 );
     ADD_SLOT( GridCellValues , grid_cell_values  , INPUT );
     ADD_SLOT( StringList     , fields            , INPUT , StringList({".*"}) , DocString{"List of regular expressions to select fields to project"} );
@@ -60,14 +61,24 @@ namespace exanb
       ForceVec3Combiner force = {};
       auto proj_fields = make_field_tuple_from_field_set( grid->field_set , count, velocity, force );
       auto field_selector = [flist = *fields] ( const std::string& name ) -> bool { for(const auto& f:flist) if( std::regex_match(name,std::regex(f)) ) return true; return false; } ;
-      project_particle_fields_to_grid( ldbg, *grid, *grid_cell_values, *grid_subdiv, *splat_size, field_selector, proj_fields );
+      ProjectionKernel kernel = { ProjectionKernel::BOX , *splat_size };
+      if( ! ProjectionKernel::from_string( *splat_kernel , kernel.m_type ) ) fatal_error() << "particle_cell_projection: unknown splat_kernel '"<< *splat_kernel <<"' (box, tent, quadratic, gaussian, sphere)" << std::endl;
+      project_particle_fields_to_grid( ldbg, *grid, *grid_cell_values, *grid_subdiv, kernel, field_selector, proj_fields );
     }
 
     // -----------------------------------------------
     // -----------------------------------------------
     inline std::string documentation() const override final
     {
-      return R"EOF(project particle quantities onto a regular grid)EOF";
+      return R"EOF(
+Project particle quantities onto the sub-cells of the grid (grid_cell_values). Each particle is given a
+shape (splat_kernel, splat_size) whose integral over a sub-cell is its weight there: the weights of a
+particle sum to 1, so cell sums are conserved. Shapes: box (cube of side splat_size, the default),
+tent (linear B-spline, cloud-in-cell, half-width splat_size), quadratic (quadratic B-spline, knot spacing
+splat_size, half-width 1.5 splat_size), gaussian (standard deviation splat_size, truncated at 3 sigma),
+sphere (uniform ball of radius splat_size). Contributions that land in ghost cells are summed back by
+update_gcv_from_ghost; the shape half-width must not exceed the ghost layer thickness.
+)EOF";
     }    
 
   };

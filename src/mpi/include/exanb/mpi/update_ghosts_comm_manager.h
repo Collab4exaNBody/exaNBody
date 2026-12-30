@@ -172,6 +172,8 @@ namespace exanb
       using GridCellValueType = typename GridCellValues::GridCellValueType;
 
       int64_t m_comm_scheme_uid = -1;
+      size_t m_cell_scalar_components = 0;   // buffer sizes depend on these too, not only on the scheme
+      size_t m_particle_tuple_size = 0;
 
       UpdateGhostMpiBuffer send_buffer;
       UpdateGhostMpiBuffer recv_buffer;
@@ -246,8 +248,12 @@ namespace exanb
 
         const int nprocs = comm_scheme.m_partner.size();
 
-        if( comm_scheme.uid() > comm_scheme_uid() )
+        // buffer sizes depend on the scheme, but also on the number of cell value components (fields can be
+        // added to grid_cell_values between two calls with the same scheme) and on the updated particle fields
+        if( comm_scheme.uid() > comm_scheme_uid() || cell_scalar_components != m_cell_scalar_components || sizeof_ParticleTuple != m_particle_tuple_size )
         {
+          m_cell_scalar_components = cell_scalar_components;
+          m_particle_tuple_size = sizeof_ParticleTuple;
           initialize_number_of_partners( nprocs );
           assert( nprocs == num_procs() );
           size_t recv_buffer_offset = 0;
