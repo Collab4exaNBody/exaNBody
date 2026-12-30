@@ -145,10 +145,7 @@ namespace exanb
       return ( (i % n) + n) % n ;
     }
 
-    // The periodic shift is rounded: r = -1e-17 becomes exactly the upper bound, and (with a fused multiply-add) r = upper bound
-    // becomes slightly negative. Such a particle is outside of every sub-domain and would be lost at the next migration:
-    // put it on the lower bound, which is the same point. Only rounding is corrected: a position far outside of the domain
-    // (diverging simulation) is left as it is, otherwise all these particles would pile up in one cell.
+    // a particle rounded onto or past a periodic face would be lost at the next migration
     static inline void wrap_rounding( double& r, ssize_t& loc, double lower, double upper, double tolerance )
     {
       if( ( r >= upper && r - upper <= tolerance ) || ( r < lower && lower - r <= tolerance ) ) { r = lower; loc = 0; }
