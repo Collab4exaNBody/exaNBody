@@ -24,6 +24,9 @@ under the License.
 #include <exanb/core/grid_particle_field_accessor.h>
 #include <onika/math/quaternion_operators.h>
 #include <onika/cuda/cuda.h>
+#include <exanb/grid_cell_particles/projection_kernel.h>
+#include <algorithm>
+#include <cmath>
 
 namespace exanb
 {
@@ -107,9 +110,13 @@ namespace exanb
       const CellsT m_cells_acc;
       GridCellValues& m_cell_values;
       std::function<bool(const std::string&)> m_field_selector;
-      const double m_splat_size = 1.0;
+      const ProjectionKernel m_kernel = {};
       const ssize_t m_subdiv = 1;
-      
+
+      static constexpr int MAX_STENCIL = 8;   // sub-cells reached on each side of the particle's sub-cell
+
+      static inline ssize_t floor_div( ssize_t a, ssize_t b ) { return ( a >= 0 ) ? ( a / b ) : ( - ( (-a + b - 1) / b ) ); }
+
       template<class GridT, class FidT >
       inline void operator () ( GridT& grid , const FidT& proj_field )
       {
@@ -122,29 +129,36 @@ namespace exanb
                 : ( std::is_same_v<field_type,Quaternion> ? 4
                 : ( std::is_arithmetic_v<field_type> ? 1 : 0 ) ) ) >;
           static constexpr unsigned int ncomp = const_ncomp::value;
-          
+
           auto cells = grid.cells();
           const IJK dims = grid.dimension();
           const ssize_t gl = grid.ghost_layers();
           const IJK dims_no_gl = dims - 2*gl;
-          //const ssize_t gl = grid.ghost_layers();      
           const double cell_size = grid.cell_size();
           const double subcell_size = cell_size / m_subdiv;
-  #       ifndef NDEBUG
-          const ssize_t n_cells = grid.number_of_cells();
-          const ssize_t n_subcells = m_subdiv * m_subdiv * m_subdiv;
-  #       endif
+          const ssize_t subdiv = m_subdiv;
+          const ProjectionKernel kernel = m_kernel;
+          const Vec3d grid_origin = grid.cell_position( IJK{0,0,0} );
 
-          if( m_splat_size >= subcell_size )
+          // sub-cells reached on each side of the particle's sub-cell
+          const double hw = kernel.half_width();
+          int ns = static_cast<int>( std::ceil( hw / subcell_size - 1.e-12 ) );
+          if( ns > MAX_STENCIL )
           {
-            lerr << "Warning: splat_size ("<<m_splat_size<<") >= subcell_size("<<subcell_size<<"), projected values wil be truncated"<<std::endl;
+            lerr << "Warning: projection kernel half-width ("<<hw<<") spans more than "<<MAX_STENCIL<<" sub-cells, truncated (and renormalized)"<<std::endl;
+            ns = MAX_STENCIL;
           }
+          if( hw > gl * cell_size )
+          {
+            lerr << "Warning: projection kernel half-width ("<<hw<<") > ghost layer thickness ("<<gl*cell_size<<"), contributions beyond the ghost layers are lost"<<std::endl;
+          }
+          const bool truncated = ( ns * subcell_size < hw - 1.e-12 );
+          const bool normalize = kernel.needs_normalization() || truncated;
 
           const auto name = proj_field.short_name();
-
           if( m_field_selector(name) )
           {
-            ldbg << "Project field "<<name<<std::endl;
+            ldbg << "Project field "<<name<<" (kernel "<<ProjectionKernel::name(kernel.m_type)<<", size "<<kernel.m_size<<", stencil +/-"<<ns<<" sub-cells)"<<std::endl;
             double * __restrict__ ptr = nullptr;
             assert( size_t(m_subdiv) == m_cell_values.field(name).m_subdiv );
             assert( size_t(m_subdiv * m_subdiv * m_subdiv * ncomp) == m_cell_values.field(name).m_components );
@@ -156,17 +170,67 @@ namespace exanb
             {
               lerr << "Warning: Selected field "<<name<<" cannot be projected to cell values, it will be set to 0" << std::endl;
             }
-            
-            // computes per cell Mass, per cell Mass*Velocity^2, per cell x-component of Momentum and per cell x-component or Virial
-  #         pragma omp parallel
+
+            auto deposit = [ptr,stride]( ssize_t cell_i, ssize_t subcell_i, const auto& c )
             {
-  #           pragma omp for schedule(static)
+              [[maybe_unused]] double * __restrict__ p = ptr + cell_i * stride + subcell_i * ncomp;
+              if constexpr ( ncomp == 1 )
+              {
+#               pragma omp atomic update
+                p[0] += c;
+              }
+              if constexpr ( ncomp == 3 )
+              {
+#               pragma omp atomic update
+                p[0] += c.x;
+#               pragma omp atomic update
+                p[1] += c.y;
+#               pragma omp atomic update
+                p[2] += c.z;
+              }
+              if constexpr ( ncomp == 4 )
+              {
+#               pragma omp atomic update
+                p[0] += c.w;
+#               pragma omp atomic update
+                p[1] += c.x;
+#               pragma omp atomic update
+                p[2] += c.y;
+#               pragma omp atomic update
+                p[3] += c.z;
+              }
+              if constexpr ( ncomp == 9 )
+              {
+#               pragma omp atomic update
+                p[0] += c.m11;
+#               pragma omp atomic update
+                p[1] += c.m12;
+#               pragma omp atomic update
+                p[2] += c.m13;
+#               pragma omp atomic update
+                p[3] += c.m21;
+#               pragma omp atomic update
+                p[4] += c.m22;
+#               pragma omp atomic update
+                p[5] += c.m23;
+#               pragma omp atomic update
+                p[6] += c.m31;
+#               pragma omp atomic update
+                p[7] += c.m32;
+#               pragma omp atomic update
+                p[8] += c.m33;
+              }
+            };
+
+#           pragma omp parallel
+            {
+#             pragma omp for schedule(static)
               for(ssize_t i = 0; i < dims.i*dims.j*dims.k; ++i)
               {
                 for(ssize_t j = 0; j < m_subdiv*m_subdiv*m_subdiv; ++j)
                 {
-		              size_t index = i * stride + j * ncomp;
-	                for(unsigned int k=0;k<ncomp;k++) ptr[ index + k ] = 0.0;
+                  size_t index = i * stride + j * ncomp;
+                  for(unsigned int k=0;k<ncomp;k++) ptr[ index + k ] = 0.0;
                 }
               }
 
@@ -174,98 +238,76 @@ namespace exanb
               {
                 const IJK cell_loc = cell_loc_no_gl + gl;
                 const size_t i = grid_ijk_to_index( dims , cell_loc );
-                const Vec3d cell_origin = grid.cell_position( cell_loc );
                 const auto* __restrict__ rx = cells[i][field::rx];
                 const auto* __restrict__ ry = cells[i][field::ry];
                 const auto* __restrict__ rz = cells[i][field::rz];
                 const unsigned int n = cells[i].size();
+                double w1[3][2*MAX_STENCIL+1];
                 for(unsigned int j=0;j<n;j++)
                 {
-                  Vec3d r = { rx[j] , ry[j] , rz[j] };
-                  IJK center_cell_loc;
-                  IJK center_subcell_loc;
-                  Vec3d rco = r - cell_origin;
-                  localize_subcell( rco, cell_size, subcell_size, m_subdiv, center_cell_loc, center_subcell_loc );
-                  center_cell_loc += cell_loc;
+                  // particle position relative to the grid origin, and its sub-cell in global sub-cell indices
+                  const double rg[3] = { rx[j]-grid_origin.x , ry[j]-grid_origin.y , rz[j]-grid_origin.z };
+                  ssize_t c0[3];
+                  for(int d=0;d<3;d++) c0[d] = static_cast<ssize_t>( std::floor( rg[d] / subcell_size ) );
 
-                  for(int ck=-1;ck<=1;ck++)
-                  for(int cj=-1;cj<=1;cj++)
-                  for(int ci=-1;ci<=1;ci++)
+                  // 1D weights (separable shapes), or the total overlap for the normalization (sphere)
+                  double total = 1.0;
+                  if( kernel.separable() )
                   {
-                    IJK nbh_cell_loc;
-                    IJK nbh_subcell_loc;
-                    subcell_neighbor( center_cell_loc, center_subcell_loc, m_subdiv, IJK{ci,cj,ck}, nbh_cell_loc, nbh_subcell_loc );
-                    if( grid.contains(nbh_cell_loc) )
+                    for(int d=0;d<3;d++)
                     {
-                      ssize_t nbh_cell_i = grid_ijk_to_index( dims , nbh_cell_loc );
-                      ssize_t nbh_subcell_i = grid_ijk_to_index( IJK{m_subdiv,m_subdiv,m_subdiv} , nbh_subcell_loc );
-                      assert( nbh_cell_i>=0 && nbh_cell_i<n_cells );
-                      assert( nbh_subcell_i>=0 && nbh_subcell_i<n_subcells );
-
-                      // compute weighted contribution of particle to sub cell
-                      Vec3d nbh_cell_origin = grid.cell_position(nbh_cell_loc);
-                      AABB subcell_box = { nbh_cell_origin + nbh_subcell_loc*subcell_size , nbh_cell_origin + (nbh_subcell_loc+1)*subcell_size };
-                      const double w = particle_weight(r, m_splat_size, subcell_box);
-                      using FieldContribType = decltype( field_type{} * w );
-                      [[maybe_unused]] FieldContribType field_contrib;
-                      if constexpr ( ncomp > 0 )
+                      double sum = 0.0;
+                      for(int o=-ns;o<=ns;o++)
                       {
-                        field_contrib = m_cells_acc[i][proj_field][j] * w;
+                        const double x0 = (c0[d]+o) * subcell_size - rg[d];
+                        w1[d][o+ns] = kernel.weight1( x0 , x0 + subcell_size );
+                        sum += w1[d][o+ns];
                       }
-                      if constexpr ( ncomp == 1 )
-                      {
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i ] += field_contrib;
-                      }
-                      if constexpr ( ncomp == 3 )
-                      {
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 3 + 0 ] += field_contrib.x;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 3 + 1 ] += field_contrib.y;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 3 + 2 ] += field_contrib.z;
-                      }
-                      if constexpr ( ncomp == 4 )
-                      {
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 4 + 0 ] += field_contrib.w;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 4 + 1 ] += field_contrib.x;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 4 + 2 ] += field_contrib.y;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 4 + 3 ] += field_contrib.z;
-                      }
-                      if constexpr ( ncomp == 9 )
-                      {
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 9 + 0 ] += field_contrib.m11;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 9 + 1 ] += field_contrib.m12;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 9 + 2 ] += field_contrib.m13;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 9 + 3 ] += field_contrib.m21;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 9 + 4 ] += field_contrib.m22;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 9 + 5 ] += field_contrib.m23;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 9 + 6 ] += field_contrib.m31;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 9 + 7 ] += field_contrib.m32;
-  #                     pragma omp atomic update
-                        ptr[ nbh_cell_i * stride + nbh_subcell_i * 9 + 8 ] += field_contrib.m33;
-                      }
+                      if( normalize && sum > 0.0 ) for(int o=-ns;o<=ns;o++) w1[d][o+ns] /= sum;
                     }
+                  }
+                  else
+                  {
+                    total = 0.0;
+                    for(int ok=-ns;ok<=ns;ok++) for(int oj=-ns;oj<=ns;oj++) for(int oi=-ns;oi<=ns;oi++)
+                    {
+                      const double lo[3] = { (c0[0]+oi)*subcell_size-rg[0] , (c0[1]+oj)*subcell_size-rg[1] , (c0[2]+ok)*subcell_size-rg[2] };
+                      const double hi[3] = { lo[0]+subcell_size , lo[1]+subcell_size , lo[2]+subcell_size };
+                      total += kernel.sphere_overlap( lo , hi );
+                    }
+                    if( total <= 0.0 ) total = 1.0;
+                  }
+
+                  [[maybe_unused]] field_type value{};
+                  if constexpr ( ncomp > 0 ) value = m_cells_acc[i][proj_field][j];
+
+                  for(int ok=-ns;ok<=ns;ok++)
+                  for(int oj=-ns;oj<=ns;oj++)
+                  for(int oi=-ns;oi<=ns;oi++)
+                  {
+                    double w = 0.0;
+                    if( kernel.separable() ) w = w1[0][oi+ns] * w1[1][oj+ns] * w1[2][ok+ns];
+                    else
+                    {
+                      const double lo[3] = { (c0[0]+oi)*subcell_size-rg[0] , (c0[1]+oj)*subcell_size-rg[1] , (c0[2]+ok)*subcell_size-rg[2] };
+                      const double hi[3] = { lo[0]+subcell_size , lo[1]+subcell_size , lo[2]+subcell_size };
+                      w = kernel.sphere_overlap( lo , hi ) / total;
+                    }
+                    if( w <= 0.0 ) continue;
+                    const ssize_t g[3] = { c0[0]+oi , c0[1]+oj , c0[2]+ok };
+                    const IJK nbh_cell_loc = { floor_div(g[0],subdiv) , floor_div(g[1],subdiv) , floor_div(g[2],subdiv) };
+                    if( ! grid.contains(nbh_cell_loc) ) continue;
+                    const IJK nbh_subcell_loc = { g[0]-nbh_cell_loc.i*subdiv , g[1]-nbh_cell_loc.j*subdiv , g[2]-nbh_cell_loc.k*subdiv };
+                    const ssize_t nbh_cell_i = grid_ijk_to_index( dims , nbh_cell_loc );
+                    const ssize_t nbh_subcell_i = grid_ijk_to_index( IJK{subdiv,subdiv,subdiv} , nbh_subcell_loc );
+                    if constexpr ( ncomp > 0 ) deposit( nbh_cell_i , nbh_subcell_i , value * w );
                   }
                 }
               }
               GRID_OMP_FOR_END;
             }
           }
-        }// if type support weighting        
+        }// if type support weighting
       }
     };
 
@@ -275,11 +317,11 @@ namespace exanb
       , GridT& grid
       , GridCellValues& grid_cell_values
       , long grid_subdiv
-      , double splat_size
-      , std::function<bool(const std::string&)> field_selector 
+      , const ProjectionKernel& kernel
+      , std::function<bool(const std::string&)> field_selector
       , const FieldAccessorTupleT & grid_fields )
     {
-    
+
       ldbg << "Available fields for particle / grid rojection : ";
       print_field_tuple(ldbg,grid_fields);
       ldbg << std::endl;
@@ -292,14 +334,25 @@ namespace exanb
       for(const auto& f:fields_to_add) ldbg << "\t" << f.m_name<<std::endl;
       grid_cell_values.add_fields( fields_to_add );
 
-//      using CellParticleAcessor = GridParticleFieldAccessor<typename GridT::CellParticles * const>;
-      auto cells = grid.cells_accessor(); //{ grid.cells() };
-
-      ProjectCellValueField<decltype(cells)/*CellParticleAcessor*/> fields_projector = { cells , grid_cell_values,field_selector,splat_size,grid_subdiv};
+      auto cells = grid.cells_accessor();
+      ProjectCellValueField<decltype(cells)> fields_projector = { cells , grid_cell_values,field_selector,kernel,grid_subdiv};
       apply_grid_field_tuple( grid, fields_projector , grid_fields );
     }
 
-  } // ParticleCellProjectionTools
-  
-} // ecanb
+    // historical interface: cube of side splat_size
+    template<class LDBGT, class GridT, class FieldAccessorTupleT>
+    inline void project_particle_fields_to_grid(
+        LDBGT& ldbg
+      , GridT& grid
+      , GridCellValues& grid_cell_values
+      , long grid_subdiv
+      , double splat_size
+      , std::function<bool(const std::string&)> field_selector
+      , const FieldAccessorTupleT & grid_fields )
+    {
+      project_particle_fields_to_grid( ldbg, grid, grid_cell_values, grid_subdiv, ProjectionKernel{ ProjectionKernel::BOX , splat_size }, field_selector, grid_fields );
+    }
 
+  } // ParticleCellProjectionTools
+
+} // ecanb
