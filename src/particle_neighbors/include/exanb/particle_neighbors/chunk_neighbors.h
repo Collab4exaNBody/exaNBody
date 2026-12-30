@@ -30,6 +30,7 @@ under the License.
 #include <onika/log.h>
 
 #include <algorithm>
+#include <string>
 #include <utility>
 
 namespace exanb
@@ -55,11 +56,24 @@ namespace exanb
     uint64_t m_build_id = 0; // incremented each time the lists are rebuilt: lets consumers cache derived data
     onika::memory::GenericHostAllocator m_alloc = {};
 
+    // not empty: name of the operator that built the neighbor lists in another format and left the streams empty.
+    // Reading the streams is then an error (see require_streams()), instead of particles without neighbors.
+    std::string m_streams_left_empty_by;
+
     // device memory copy of the streams and of the table of stream pointers (see device_data())
     mutable onika::memory::DeviceBuffer m_device_streams;
     mutable onika::memory::DeviceBuffer m_device_cell_stream;
     
+    // stops with an error if the streams were left empty by the operator that built the neighbor lists
     GridChunkNeighborsData data() const ;
+
+    // to be called by an operator that builds the neighbor lists in another format, after set_number_of_cells().
+    // Reset by clear(), hence by any operator that builds the streams.
+    void set_streams_left_empty( const std::string& builder_name );
+
+    // fatal error if the streams were left empty on purpose. Called by data(), device_data() and
+    // GridChunkNeighborsLightWeightIt ; to be called before reading m_cell_stream directly.
+    void require_streams() const ;
 
     // Table of stream pointers for kernels working on device memory : same content as data(), streams and table
     // being read only copies held in device memory, refreshed when the lists are rebuilt (m_build_id).
@@ -127,6 +141,7 @@ namespace exanb
       m_fixed_stream_pool.clear();
       m_cell_stream.clear();
       m_cell_stream_size.clear();
+      m_streams_left_empty_by.clear();
     }
 
   };
@@ -138,7 +153,7 @@ namespace exanb
     GridChunkNeighborsData m_nbh_streams = nullptr;
     unsigned int m_chunk_size = 1;
     const GridChunkNeighbors* m_chnbh = nullptr; // host side only
-    inline GridChunkNeighborsLightWeightIt(const GridChunkNeighbors& chnbh) : m_nbh_streams(chnbh.m_cell_stream.data()) , m_chunk_size(chnbh.m_chunk_size) , m_chnbh(&chnbh) {}
+    inline GridChunkNeighborsLightWeightIt(const GridChunkNeighbors& chnbh) : m_nbh_streams(chnbh.data()) , m_chunk_size(chnbh.m_chunk_size) , m_chnbh(&chnbh) {}
     // to be called on the host, for an iterator that is going to be used by a device kernel only
     inline void use_device_streams()
     {

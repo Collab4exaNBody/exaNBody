@@ -29,13 +29,29 @@ namespace exanb
    
   GridChunkNeighborsData GridChunkNeighbors::data() const
   {
+    require_streams();
     return m_cell_stream.data();
+  }
+
+  void GridChunkNeighbors::set_streams_left_empty( const std::string& builder_name )
+  {
+    m_streams_left_empty_by = builder_name;
+  }
+
+  void GridChunkNeighbors::require_streams() const
+  {
+    if( m_streams_left_empty_by.empty() ) return;
+    onika::fatal_error() << "An operator needs the chunk neighbor lists, but they are empty: the neighbor lists were built by "
+                         << m_streams_left_empty_by << ", in a format that this operator does not read." << std::endl
+                         << "Without this error, it would see particles without neighbors. Use another neighbor list builder, "
+                         << "for instance 'chunk_neighbors_impl: chunk_neighbors'." << std::endl;
   }
   
   GridChunkNeighborsData GridChunkNeighbors::device_data() const
   {
     using onika::memory::DeviceMirror;
     static constexpr size_t DynAlign = 64;
+    require_streams();
     if( ! DeviceMirror::enabled() ) return nullptr;
     const size_t n = m_cell_stream.size();
     if( n == 0 ) return nullptr;
