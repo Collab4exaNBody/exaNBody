@@ -1,0 +1,60 @@
+# 11x11x11 BCC cells in a periodic domain : 2662 particles, 3059 if the upper faces are duplicated by rounding.
+configuration:
+  physics:
+    units:
+      length: angstrom
+      mass: Dalton
+      time: picosecond
+      charge: elementary_charge
+      temperature: kelvin
+      amount: particle
+      luminosity: candela
+      angle: radian
+      energy: joule
+  logging:
+    debug: false
+
+global:
+  simulation_end_iteration: 0
+  simulation_log_frequency: 1
+  simulation_dump_thermo_frequency: -1
+  simulation_dump_frequency: -1
+  rcut_max: 4.0 ang
+  rcut_inc: 1.0 ang
+  dt: 1.0e-3 ps
+  deterministic_noise: true
+
+compute_force:
+  - lennard_jones_force:
+      config: { epsilon: 0.0104 eV , sigma: 3.4 ang }
+      rcut: 4.0 ang
+
+final_dump: nop
+
+input_data:
+  - particle_types:
+      particle_type_map: { A: 0 }
+  - particle_type_add_properties:
+      A: { mass: 40.0 Da }
+  - domain:
+      cell_size: 6.9 ang
+      grid_dims: [ 9 , 9 , 9 ]
+      bounds: [ [ 0.0 ang , 0.0 ang , 0.0 ang ] , [ 62.1 ang , 62.1 ang , 62.1 ang ] ]
+      periodic: [ true , true , true ]
+      expandable: false
+      xform: [ [ 1.0181642512077296 , 0 , 0 ] , [ 0 , 1.0181642512077296 , 0 ] , [ 0 , 0 , 1.0181642512077296 ] ]
+  - init_rcb_grid
+  - lattice:
+      structure: BCC
+      types: [ A , A ]
+      size: [ 5.748 ang , 5.748 ang , 5.748 ang ]
+
+simulation: default_simulation
+
+simulation_epilog:
+  - check_values:
+      file: check_values_lattice_periodic_faces.dat
+      samples: 200
+      pos_threshold: 1.e-10
+      vel_threshold: 1.e-10
+      acc_threshold: 1.e-6
