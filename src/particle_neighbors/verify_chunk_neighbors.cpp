@@ -58,10 +58,10 @@ namespace exanb
 #     pragma omp parallel
       {
         GridParticleNeighborsIterator<2> nbh_it = { { primary_neighbors->data() , dual_neighbors->data() } };
-        ChunkParticleNeighborsIterator<CellT,false> chunk_nbh_it = { grid->cells() , chunk_neighbors->m_cell_stream.data() , dims , chunk_neighbors->m_chunk_size };
+        ChunkParticleNeighborsIterator<CellT,false> chunk_nbh_it = { grid->cells() , chunk_neighbors->data() , dims , chunk_neighbors->m_chunk_size };
 
         GridParticleNeighborsIterator<1> nbh_it_sym = { { dual_neighbors->data() } };
-        ChunkParticleNeighborsIterator<CellT,true> chunk_nbh_it_sym = { grid->cells() , chunk_neighbors->m_cell_stream.data() , dims , chunk_neighbors->m_chunk_size };
+        ChunkParticleNeighborsIterator<CellT,true> chunk_nbh_it_sym = { grid->cells() , chunk_neighbors->data() , dims , chunk_neighbors->m_chunk_size };
 
         GRID_OMP_FOR_BEGIN(dims,cell_a,loc_a, schedule(dynamic) reduction(+:total_nbh_chunk,total_nbh) )
         {
