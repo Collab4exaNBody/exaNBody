@@ -59,6 +59,14 @@ namespace exanb
     return true;
   }
 
+  // the upper periodic face is the image of the lower one
+  static inline bool lattice_site_on_periodic_axis( double& r, double lower, double upper, double tolerance )
+  {
+    if( r >= upper - tolerance ) return false;
+    if( r < lower && lower - r <= tolerance ) r = lower;
+    return true;
+  }
+
   template<class LDBGT, class GridT, class ParticleTypeField>
   static inline void generate_particle_lattice(
       LDBGT& ldbg
@@ -281,6 +289,7 @@ namespace exanb
     const size_t dom_n_cells = dom_dims.i * dom_dims.j * dom_dims.k;    
     const int nthreads = deterministic_noise ? 1 : omp_get_max_threads();
     const int gl = grid.ghost_layers();
+    const double face_tolerance = 1.e-6 * domain.cell_size();
     ldbg << "deterministic="<< deterministic_noise<<", nthreads="<<nthreads<<", dom_dims="<<dom_dims<<", dom_start="<<dom_start<<", dom_n_cells="<<dom_n_cells<<" ghost_layers="<<gl <<std::endl;
 
     //const char dbgfname [] = { 'd','0'+rank/10,'0'+rank%10,'.','t','x','t','\0' };
@@ -301,15 +310,17 @@ namespace exanb
     		    {
               Vec3d lab_pos = ( Vec3d{ i + lattice.m_positions[l].x , j + lattice.m_positions[l].y , k + lattice.m_positions[l].z } * lattice.m_size ) + position_shift;
               Vec3d grid_pos = inv_xform * lab_pos;
+              if( domain.periodic_boundary_x() && ! lattice_site_on_periodic_axis( grid_pos.x , domain.origin().x , domain.extent().x , face_tolerance ) ) continue;
+              if( domain.periodic_boundary_y() && ! lattice_site_on_periodic_axis( grid_pos.y , domain.origin().y , domain.extent().y , face_tolerance ) ) continue;
+              if( domain.periodic_boundary_z() && ! lattice_site_on_periodic_axis( grid_pos.z , domain.origin().z , domain.extent().z , face_tolerance ) ) continue;
 	            const IJK loc = grid.locate_cell(grid_pos);
               //const bool is_inner_cell = loc.i>=gl && loc.i<(local_grid_dim.i-gl)
               //                        && loc.j>=gl && loc.j<(local_grid_dim.j-gl)
               //                        && loc.k>=gl && loc.k<(local_grid_dim.k-gl);
               
-	            if( grid.contains(loc) && is_inside( domain.bounds() , grid_pos ) && is_inside( grid.grid_bounds() , grid_pos ) )
-        			{          			
-                grid_pos = inv_xform * lab_pos;
-
+              // no test on grid_bounds : rounding could lose sites between two processes
+	            if( grid.contains(loc) && is_inside( domain.bounds() , grid_pos ) )
+              {
                 if( particle_filter(grid_pos,no_id) && live_or_die_void_porosity(lab_pos,void_centers,void_radiuses) )
 	              {
 	              	assert( min_distance_between( grid_pos, grid.cell_bounds(loc) ) <= grid.cell_size()/2.0 );
