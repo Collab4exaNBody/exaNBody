@@ -48,9 +48,9 @@ logo_banner:
 
 simulation: default_simulation
 
-xxx_simulation_epilog:
+simulation_epilog:
   - check_values:
-      file: deterministic_lattice.dat
+      file: check_values_lattice_sphere_deterministic.dat
       samples: 200
       pos_threshold: 1.e-10
       acc_threshold: 1.e-10

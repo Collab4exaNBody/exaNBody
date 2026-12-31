@@ -34,6 +34,7 @@ namespace exanb
     bool staging_buffer = true;
     bool serialize_pack_send = true;
     bool wait_all = false;
+    bool batch_partners = true;
   };
 }
 
@@ -57,6 +58,7 @@ namespace YAML
       if(node["staging_buffer"])      config.staging_buffer      = node["staging_buffer"].as<bool>();
       if(node["serialize_pack_send"]) config.serialize_pack_send = node["serialize_pack_send"].as<bool>();
       if(node["wait_all"])            config.wait_all            = node["wait_all"].as<bool>();
+      if(node["batch_partners"])      config.batch_partners      = node["batch_partners"].as<bool>();
       return true;
     }
   };

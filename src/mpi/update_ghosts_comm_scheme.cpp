@@ -33,6 +33,7 @@ under the License.
 #include <exanb/mpi/update_ghosts_comm_manager.h>
 
 #include <mpi.h>
+#include <algorithm>
 #include <onika/mpi/data_types.h>
 
 namespace exanb
@@ -262,6 +263,10 @@ namespace exanb
       std::vector< MPI_Request > requests( total_requests , MPI_REQUEST_NULL );
       total_requests = 0;
 
+      // Receive into host buffers, then copy into m_receives: with GPU-aware MPI, Cray MPICH fails on managed memory
+      // between two ranks of a node (hsa_agent_get_info error 4100)
+      std::vector< std::vector< GhostCellReceiveScheme > > receive_buffer( nprocs );
+
       // alocate receive buffers and start async receives and sends
       size_t active_recvs=0, active_sends=0;
       for(int p=0;p<nprocs;p++)
@@ -271,8 +276,8 @@ namespace exanb
         {
           if( recv_count[p] > 0 )
           {
-            //receive_buffer[p].resize( recv_count[p] );
-            MPI_Irecv( comm_scheme.m_partner[p].m_receives.data() /*receive_buffer[p].data()*/ , recv_count[p], mpi_datatype<uint64_t>(), p, comm_tag, comm, & requests[total_requests++] );
+            receive_buffer[p].resize( recv_count[p] );
+            MPI_Irecv( receive_buffer[p].data() , recv_count[p], mpi_datatype<uint64_t>(), p, comm_tag, comm, & requests[total_requests++] );
             ++ active_recvs;
           }
           if( send_count[p] > 0 )
@@ -302,6 +307,7 @@ namespace exanb
       std::vector<MPI_Status> request_status_array( total_requests );
       MPI_Waitall( total_requests , requests.data() , request_status_array.data() );
       for(auto & sbuf : send_buffer) sbuf.clear();
+      for(int p=0;p<nprocs;p++) if( p != rank ) std::copy( receive_buffer[p].begin() , receive_buffer[p].end() , comm_scheme.m_partner[p].m_receives.begin() );
       active_sends = 0;
       active_recvs = 0;
       /********************************************************************/

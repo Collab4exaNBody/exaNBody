@@ -19,6 +19,8 @@ under the License.
 
 #pragma once
 
+#include <algorithm>
+#include <vector>
 #include <onika/plot1d.h>
 #include <exanb/core/grid.h>
 #include <onika/math/basic_types.h>
@@ -139,7 +141,12 @@ namespace exanb
             SliceAccumulatorFunctor<ParticleFieldAccessorT,FidT> func = { m_pacc, proj_field, m_xform,  m_direction, m_origin, m_domain_size, m_thickness, m_start, m_disk_radius_sq
                                                                         , m_resolution, m_rep_i, m_rep_j, m_rep_k, plot_data.data() };
             compute_cell_particles( grid , false , func , slice_field_set , parallel_execution_context() );
-            MPI_Allreduce( MPI_IN_PLACE, plot_data.data() , m_resolution * 2 , MPI_DOUBLE , MPI_SUM , m_comm );
+            {
+              // through plain host memory: with GPU-aware MPI, Cray MPICH fails on managed memory between two ranks of a node
+              std::vector<plot_sample_t> sum( plot_data.begin() , plot_data.end() );
+              MPI_Allreduce( MPI_IN_PLACE, sum.data() , m_resolution * 2 , MPI_DOUBLE , MPI_SUM , m_comm );
+              std::copy( sum.begin() , sum.end() , plot_data.begin() );
+            }
             const bool avg = m_field_average(name);
             for(long i=0;i<m_resolution;i++)
             {

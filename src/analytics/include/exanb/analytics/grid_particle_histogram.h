@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <vector>
 #include <onika/plot1d.h>
 #include <exanb/core/grid.h>
 #include <onika/math/basic_types.h>
@@ -88,7 +90,12 @@ namespace exanb
             plot_data.assign( m_resolution , plot_sample_t{ 0.0 , 0.0 } );
             HistogramAccumulatorFunctor hist_func = { value_min_max.first, value_min_max.second, m_resolution, plot_data.data() };
             compute_cell_particles( grid , false , hist_func , hist_field_set , parallel_execution_context() );
-            MPI_Allreduce( MPI_IN_PLACE, plot_data.data() , m_resolution * 2 , MPI_DOUBLE , MPI_SUM , m_comm );
+            {
+              // through plain host memory: with GPU-aware MPI, Cray MPICH fails on managed memory between two ranks of a node
+              std::vector<plot_sample_t> sum( plot_data.begin() , plot_data.end() );
+              MPI_Allreduce( MPI_IN_PLACE, sum.data() , m_resolution * 2 , MPI_DOUBLE , MPI_SUM , m_comm );
+              std::copy( sum.begin() , sum.end() , plot_data.begin() );
+            }
             const double s = ( value_min_max.second - value_min_max.first ) / m_resolution;
             for(long i=0;i<m_resolution;i++)
             {

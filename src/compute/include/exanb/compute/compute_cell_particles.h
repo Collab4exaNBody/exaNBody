@@ -149,10 +149,12 @@ namespace exanb
     const int gl = enable_ghosts ? 0 : grid.ghost_layers();
 
     CellsAccessorT cells = {};
+    // kernels running on the device get device memory addresses of the particle arrays, when available
+    const bool gpu_exec = onika::parallel::block_parallel_for_gpu_exec<PForFuncT>(exec_ctx);
     if constexpr (has_external_or_optional_fields)
-      cells = grid.cells_accessor();
+      cells = grid.kernel_cells_accessor(gpu_exec);
     else
-      cells = grid.cells();
+      cells = grid.kernel_cells(gpu_exec);
 
     onika::parallel::ParallelExecutionSpace<3> parallel_range = {{gl, gl, gl}, {dims.i - gl, dims.j - gl, dims.k - gl}};
     PForFuncT pfor_func = {cells, dims, func, cpfields};
@@ -176,10 +178,12 @@ namespace exanb
 
     const IJK dims = grid.dimension();
     CellsAccessorT cells = {};
+    // kernels running on the device get device memory addresses of the particle arrays, when available
+    const bool gpu_exec = onika::parallel::block_parallel_for_gpu_exec<PForFuncT>(exec_ctx);
     if constexpr (has_external_or_optional_fields)
-      cells = grid.cells_accessor();
+      cells = grid.kernel_cells_accessor(gpu_exec);
     else
-      cells = grid.cells();
+      cells = grid.kernel_cells(gpu_exec);
 
     using CellListT = std::span<const size_t>; // default span definition would use ssize_t and prevent constructor match with size_t* pointer
     using PES = onika::parallel::ParallelExecutionSpace<1, 1, CellListT>;
@@ -210,14 +214,16 @@ namespace exanb
     const IJK dims = grid.dimension();
     const int gl = enable_ghosts ? 0 : grid.ghost_layers();
     CellsAccessorT cells = {};
-    if constexpr (has_external_or_optional_fields)
-      cells = grid.cells_accessor();
-    else
-      cells = grid.cells();
-
     BlockParallelForOptions pfor_opts = {};
     if (ccpo.m_max_block_size > 0)
       pfor_opts.max_block_size = ccpo.m_max_block_size;
+
+    // kernels running on the device get device memory addresses of the particle arrays, when available
+    const bool gpu_exec = onika::parallel::block_parallel_for_gpu_exec<PForFuncT>(exec_ctx, pfor_opts);
+    if constexpr (has_external_or_optional_fields)
+      cells = grid.kernel_cells_accessor(gpu_exec);
+    else
+      cells = grid.kernel_cells(gpu_exec);
 
     PForFuncT pfor_func = {cells, dims, func, cpfields};
 

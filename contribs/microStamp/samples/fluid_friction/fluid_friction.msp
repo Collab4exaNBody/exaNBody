@@ -1,0 +1,76 @@
+# fluid_friction and set_cell_values, with and without a region. No pair force and no random number: each atom only feels the fluid
+# at its own position. The atoms move by about one cell, half of them across an edge of the box, and through several fluids.
+configuration:
+  physics:
+    units:
+      length: angstrom
+      mass: Dalton
+      time: picosecond
+      charge: elementary_charge
+      temperature: kelvin
+      amount: particle
+      luminosity: candela
+      angle: radian
+      energy: joule
+
+global:
+  simulation_end_iteration: 100
+  simulation_log_frequency: 20
+  simulation_dump_frequency: -1
+  simulation_load_balance_frequency: 25
+  rcut_max: 4.0 ang
+  rcut_inc: 2.0 ang
+  dt: 2.0e-2 ps
+  deterministic_noise: true   # here: the ids of the atoms do not depend on the number of threads and processes
+
+compute_force:
+  - fluid_friction: { field_name: "fluid" }
+
+compute_force_epilog:
+  - divide_force_by_type_scalar: mass
+
+input_data:
+  - particle_types:
+      particle_type_map: { Ar: 0 }
+  - particle_type_add_properties:
+      Ar: { mass: 39.948 Da }
+  - particle_regions:
+      - LAYER:
+          bounds: [ [ 40 ang , 0 ang , 0 ang ] , [ 60 ang , 40 ang , 40 ang ] ]
+      - COLUMN:
+          bounds: [ [ 0 ang , 10 ang , 0 ang ] , [ 60 ang , 20 ang , 10 ang ] ]
+  - domain:
+      cell_size: 10 ang
+      grid_dims: [ 6 , 4 , 4 ]
+      bounds: [ [ 0 ang , 0 ang , 0 ang ] , [ 60 ang , 40 ang , 40 ang ] ]
+      periodic: [ true , true , true ]
+      expandable: false
+  - init_rcb_grid
+  - lattice:
+      structure: SC
+      types: [ Ar ]
+      size: [ 2.5 ang , 2.5 ang , 2.5 ang ]
+      shift: [ 0.1 ang , 0.1 ang , 0.1 ang ]
+  - shift_v:
+      value: [ -800 m/s , 500 m/s , 300 m/s ]
+  # Friction coefficient (Da/ang) and velocity of the fluid (ang/ps). The first one has no region: the whole grid.
+  # rebind: without it, the last region would also be the one of divide_force_by_type_scalar.
+  - init_fluid:
+      rebind: { region: fluid_region }
+      body:
+        - set_cell_values: { field_name: "fluid" , grid_subdiv: 2 , value: [ 0.5 , 3.0 , 0.0 , 0.0 ] }
+        - set_cell_values: { field_name: "fluid" , grid_subdiv: 2 , value: [ 1.0 , 2.0 , 4.0 , 0.0 ] , region: LAYER }
+        - set_cell_values: { field_name: "fluid" , grid_subdiv: 2 , value: [ 2.0 , 0.0 , 0.0 , 5.0 ] , region: COLUMN }
+
+simulation: default_simulation
+dump_data: nop
+final_dump: nop
+
+# positions, velocities and accelerations of 100 atoms
+simulation_epilog:
+  - check_values:
+      file: check_values_fluid_friction.dat
+      samples: 100
+      pos_threshold: 1.e-8
+      vel_threshold: 1.e-8
+      acc_threshold: 1.e-8

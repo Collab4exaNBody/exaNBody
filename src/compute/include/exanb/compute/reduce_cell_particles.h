@@ -196,11 +196,13 @@ namespace exanb
     }
     
     CellsAccessorT cells = {};
-    if constexpr ( has_external_or_optional_fields ) cells = grid.cells_accessor();
-    else cells = grid.cells();
-
     ParForOpts pfor_opts = { .user_cb = user_cb , .return_data = &reduced_val, .return_data_size = sizeof(ResultT) };
     if( rcpo.m_max_block_size > 0 ) pfor_opts.max_block_size = rcpo.m_max_block_size;
+
+    // kernels running on the device get device memory addresses of the particle arrays, when available
+    const bool gpu_exec = onika::parallel::block_parallel_for_gpu_exec<PForFuncT>( exec_ctx , pfor_opts );
+    if constexpr ( has_external_or_optional_fields ) cells = grid.kernel_cells_accessor( gpu_exec );
+    else cells = grid.kernel_cells( gpu_exec );
 
     PForFuncT pfor_func = { cells , dims , gl , func , reduced_val /* initial value */, target_reduced_value_ptr , rcpo.m_cell_indices , cp_fields };
 
