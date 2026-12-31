@@ -144,6 +144,12 @@ namespace exanb
     {
       return ( (i % n) + n) % n ;
     }
+
+    // a particle rounded onto or past a periodic face would be lost at the next migration
+    static inline void wrap_rounding( double& r, ssize_t& loc, double lower, double upper, double tolerance )
+    {
+      if( ( r >= upper && r - upper <= tolerance ) || ( r < lower && lower - r <= tolerance ) ) { r = lower; loc = 0; }
+    }
   }
   
   inline IJK periodic_location( IJK dims, IJK loc )
@@ -168,6 +174,10 @@ namespace exanb
       ssize_t old_i = loc.i;
       loc.i = pmod( loc.i , domain.grid_dimension().i );
       r.x += (loc.i - old_i) * domain.cell_size();      
+    }
+    if( domain.periodic_boundary_x() )
+    {
+      details::wrap_rounding( r.x , loc.i , domain.origin().x , domain.extent().x , 1.e-6 * domain.cell_size() );
       assert( r.x >= domain.origin().x && r.x < domain.extent().x );
     }
 
@@ -176,6 +186,10 @@ namespace exanb
       ssize_t old_j = loc.j;
       loc.j = pmod( loc.j , domain.grid_dimension().j );
       r.y += (loc.j - old_j) * domain.cell_size();
+    }
+    if( domain.periodic_boundary_y() )
+    {
+      details::wrap_rounding( r.y , loc.j , domain.origin().y , domain.extent().y , 1.e-6 * domain.cell_size() );
       assert( r.y >= domain.origin().y && r.y < domain.extent().y );
     }
 
@@ -184,6 +198,10 @@ namespace exanb
       ssize_t old_k = loc.k;
       loc.k = pmod( loc.k , domain.grid_dimension().k );
       r.z += (loc.k - old_k) * domain.cell_size();
+    }
+    if( domain.periodic_boundary_z() )
+    {
+      details::wrap_rounding( r.z , loc.k , domain.origin().z , domain.extent().z , 1.e-6 * domain.cell_size() );
       assert( r.z >= domain.origin().z && r.z < domain.extent().z );
     }
 
